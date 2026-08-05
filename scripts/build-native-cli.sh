@@ -10,6 +10,15 @@ if ! command -v cargo >/dev/null 2>&1; then
   exit 1
 fi
 
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "python3 is required to locate Cargo build artifacts." >&2
+  exit 1
+fi
+
+target_dir="$(
+  cargo metadata --manifest-path "$crate_dir/Cargo.toml" --no-deps --format-version 1 \
+    | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])'
+)"
 cargo build --release --manifest-path "$crate_dir/Cargo.toml"
-install -m 755 "$crate_dir/target/release/codexbar-plasmoid" "$output_binary"
+install -m 755 "$target_dir/release/codexbar-plasmoid" "$output_binary"
 echo "Built $output_binary"
