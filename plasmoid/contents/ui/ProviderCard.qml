@@ -345,10 +345,19 @@ PlasmaComponents3.Frame {
     }
 
     function tokenText(value) {
-        if (!Number.isFinite(Number(value))) {
+        const tokens = Number(value);
+        if (!Number.isFinite(tokens)) {
             return "";
         }
-        return Math.round(Number(value)).toLocaleString(Qt.locale(), "f", 0) + " " + i18n("tokens");
+        if (tokens >= 1_000_000) {
+            return Number(tokens / 1_000_000).toLocaleString(Qt.locale(), "f", tokens >= 10_000_000 ? 1 : 2)
+                + "M " + i18n("tokens");
+        }
+        if (tokens >= 1_000) {
+            return Number(tokens / 1_000).toLocaleString(Qt.locale(), "f", tokens >= 10_000 ? 0 : 1)
+                + "K " + i18n("tokens");
+        }
+        return Math.round(tokens).toLocaleString(Qt.locale(), "f", 0) + " " + i18n("tokens");
     }
 
     function hasUsageRows() {
