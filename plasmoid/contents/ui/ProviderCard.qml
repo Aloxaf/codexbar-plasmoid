@@ -349,6 +349,10 @@ PlasmaComponents3.Frame {
         if (!Number.isFinite(tokens)) {
             return "";
         }
+        if (tokens >= 1_000_000_000) {
+            return Number(tokens / 1_000_000_000).toLocaleString(Qt.locale(), "f", tokens >= 10_000_000_000 ? 1 : 2)
+                + "B " + i18n("tokens");
+        }
         if (tokens >= 1_000_000) {
             return Number(tokens / 1_000_000).toLocaleString(Qt.locale(), "f", tokens >= 10_000_000 ? 1 : 2)
                 + "M " + i18n("tokens");

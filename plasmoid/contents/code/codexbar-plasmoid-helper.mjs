@@ -1503,7 +1503,7 @@ function providerApiKeyEnvName(providerId) {
     case "alibabatokenplan":
       return "ALIBABA_API_KEY";
     case "copilot":
-      return "GITHUB_TOKEN";
+      return "COPILOT_API_TOKEN";
     case "deepseek":
       return "DEEPSEEK_API_KEY";
     case "doubao":

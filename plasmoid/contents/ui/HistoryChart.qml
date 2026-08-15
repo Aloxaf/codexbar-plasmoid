@@ -197,6 +197,9 @@ Item {
         if (!Number.isFinite(n) || n <= 0) {
             return "0";
         }
+        if (n >= 1_000_000_000) {
+            return Number(n / 1_000_000_000).toLocaleString(Qt.locale(), "f", n >= 10_000_000_000 ? 1 : 2) + "B";
+        }
         if (n >= 1_000_000) {
             return Number(n / 1_000_000).toLocaleString(Qt.locale(), "f", n >= 10_000_000 ? 1 : 2) + "M";
         }
