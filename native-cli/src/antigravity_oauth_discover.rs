@@ -230,10 +230,11 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 
 fn pick_client_id(data: &[u8], clients: &[(usize, String)]) -> Option<String> {
     // Prefer a client id that is *not* glued to an internal Cloud Code metrics
-    // path (that id is a different product client). Fall back to first match.
+    // path (that id is a different product client). agy 1.1.13 places the
+    // identifying method name about 200 bytes after the client id.
     for (pos, client) in clients {
         let end = (*pos + client.len()).min(data.len());
-        let after_end = (end + 64).min(data.len());
+        let after_end = (end + 256).min(data.len());
         let after = String::from_utf8_lossy(&data[end..after_end]);
         if after.contains("/google.internal")
             || after.contains("CloudCode/")
@@ -317,7 +318,12 @@ mod tests {
         blob.extend_from_slice(host.as_bytes());
         blob.extend_from_slice(b"padding");
         blob.extend_from_slice(metrics_client.as_bytes());
-        blob.extend_from_slice(b"/google.internal.cloud.code.v1internal.CloudCode/RecordCodeAssistMetrics");
+        // Newer agy binaries separate the metrics client id and its identifying
+        // RPC path, so a short lookahead incorrectly pairs it with secret_a.
+        blob.extend_from_slice(&[b'x'; 160]);
+        blob.extend_from_slice(
+            b"/google.internal.cloud.code.v1internal.CloudCode/RecordCodeAssistMetrics",
+        );
         blob.extend_from_slice(b"more");
         blob.extend_from_slice(desktop_client.as_bytes());
         blob.extend_from_slice(b"Warning: unrelated");
