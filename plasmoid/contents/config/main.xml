@@ -60,6 +60,10 @@
       <label>Fetch all token accounts</label>
       <default>false</default>
     </entry>
+    <entry name="defaultCodexAccount" type="String">
+      <label>Default Codex account</label>
+      <default></default>
+    </entry>
     <entry name="includeStatus" type="Bool">
       <label>Fetch provider status pages</label>
       <default>true</default>

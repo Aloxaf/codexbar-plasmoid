@@ -13,8 +13,11 @@ PlasmaComponents3.Frame {
     property color accentColor: Kirigami.Theme.highlightColor
     property bool showCredits: true
     property bool showHistory: true
+    property bool showDefaultAccountAction: false
+    property bool defaultAccount: false
 
     signal siteRequested()
+    signal defaultAccountRequested()
 
     padding: Kirigami.Units.smallSpacing
 
@@ -78,11 +81,57 @@ PlasmaComponents3.Frame {
                 Layout.fillWidth: true
                 spacing: 0
 
-                PlasmaComponents3.Label {
+                RowLayout {
                     Layout.fillWidth: true
-                    text: card.providerName
-                    font.bold: true
-                    elide: Text.ElideRight
+
+                    PlasmaComponents3.Label {
+                        Layout.fillWidth: !defaultAccountButton.visible
+                        text: card.providerName
+                        font.bold: true
+                        elide: Text.ElideRight
+                    }
+
+                    Item {
+                        id: defaultAccountButton
+
+                        Layout.leftMargin: Math.round(Kirigami.Units.smallSpacing / 2)
+                        Layout.preferredWidth: Kirigami.Units.iconSizes.small + Kirigami.Units.smallSpacing
+                        Layout.preferredHeight: Layout.preferredWidth
+                        visible: card.showDefaultAccountAction
+
+                        readonly property string actionText: card.defaultAccount
+                            ? i18n("Default account")
+                            : i18n("Make default account")
+
+                        Kirigami.Icon {
+                            anchors.centerIn: parent
+                            width: Kirigami.Units.iconSizes.small
+                            height: width
+                            source: card.defaultAccount ? "rating" : "rating-unrated"
+                            isMask: true
+                            color: card.defaultAccount ? card.accentColor : Kirigami.Theme.textColor
+                            opacity: card.defaultAccount || defaultAccountMouseArea.containsMouse ? 1 : 0.72
+                        }
+
+                        MouseArea {
+                            id: defaultAccountMouseArea
+
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: card.defaultAccountRequested()
+                        }
+
+                        QtControls.ToolTip {
+                            visible: defaultAccountMouseArea.containsMouse
+                            text: defaultAccountButton.actionText
+                        }
+                    }
+
+                    Item {
+                        Layout.fillWidth: true
+                        visible: defaultAccountButton.visible
+                    }
                 }
 
                 PlasmaComponents3.Label {

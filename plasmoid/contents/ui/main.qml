@@ -32,13 +32,17 @@ PlasmoidItem {
     // True while top chips are being reordered so model rebuilds wait.
     property bool providerReorderActive: false
     property string previousSelectionStoreCommand: ""
-    readonly property var entries: snapshot.entries || []
+    readonly property string defaultCodexAccount: String(plasmoid.configuration.defaultCodexAccount || "")
+    readonly property var entries: prioritizeDefaultCodexAccount(snapshot.entries || [])
+    readonly property int codexAccountCount: countCodexAccounts(entries)
     readonly property var effectiveSelectedEntryIds: multiProviderSelectionEnabled
         ? selectedEntryIds
         : selectedEntryIds.slice(0, 1)
     // Soft-match selection tokens so a restored id like "codex:0" or a bare
     // "codex" still shows the live entry after account/source-based id changes.
-    readonly property var visibleEntries: resolveVisibleEntries(entries, effectiveSelectedEntryIds)
+    readonly property var visibleEntries: prioritizeDefaultCodexAccount(
+        resolveVisibleEntries(entries, effectiveSelectedEntryIds)
+    )
     readonly property var defaultEntry: entries.length > 0 ? entries[0] : null
     readonly property var primaryEntry: visibleEntries.length > 0 ? visibleEntries[0] : null
     readonly property int refreshInterval: Math.max(60, plasmoid.configuration.refreshIntervalSeconds || 300)
@@ -902,6 +906,39 @@ PlasmoidItem {
         return matched.length > 0 ? matched : list;
     }
 
+    function countCodexAccounts(allEntries) {
+        let count = 0;
+        for (const entry of allEntries || []) {
+            if (entry && entry.provider === "codex" && String(entry.account || "").length > 0) {
+                count += 1;
+            }
+        }
+        return count;
+    }
+
+    function prioritizeDefaultCodexAccount(allEntries) {
+        const list = (allEntries || []).slice();
+        if (!defaultCodexAccount) {
+            return list;
+        }
+        const index = list.findIndex(function(entry) {
+            return entry && entry.provider === "codex"
+                && String(entry.account || "") === defaultCodexAccount;
+        });
+        if (index > 0) {
+            const preferred = list.splice(index, 1)[0];
+            list.unshift(preferred);
+        }
+        return list;
+    }
+
+    function makeDefaultCodexAccount(entry) {
+        if (!entry || entry.provider !== "codex" || !entry.account) {
+            return;
+        }
+        plasmoid.configuration.defaultCodexAccount = String(entry.account);
+    }
+
     function loadSelectedEntryIds() {
         const fromIds = parseStringListConfig(plasmoid.configuration.selectedEntryIds);
         if (fromIds.length > 0) {
@@ -1562,7 +1599,13 @@ PlasmoidItem {
                     )
                     showCredits: plasmoid.configuration.showCredits
                     showHistory: plasmoid.configuration.showHistory
+                    showDefaultAccountAction: root.codexAccountCount > 1
+                        && providerCard.entryData
+                        && providerCard.entryData.provider === "codex"
+                    defaultAccount: showDefaultAccountAction
+                        && String(providerCard.entryData.account || "") === root.defaultCodexAccount
                     onSiteRequested: root.openProviderSite(providerCard.entryData)
+                    onDefaultAccountRequested: root.makeDefaultCodexAccount(providerCard.entryData)
                 }
             }
 
