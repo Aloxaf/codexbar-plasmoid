@@ -66,14 +66,19 @@ Kirigami.ScrollablePage {
                 stepSize: 30
                 editable: true
                 textFromValue: function(value) {
-                    if (value < 90) {
+                    if (value < 120 || value % 60 !== 0) {
                         return i18np("%1 second", "%1 seconds", value);
                     }
-                    return i18np("%1 minute", "%1 minutes", Math.round(value / 60));
+                    return i18np("%1 minute", "%1 minutes", value / 60);
                 }
                 valueFromText: function(text) {
                     const parsed = parseInt(text, 10);
-                    return Number.isFinite(parsed) ? parsed : 300;
+                    if (!Number.isFinite(parsed)) {
+                        return 300;
+                    }
+                    const normalized = String(text).trim();
+                    const minutesText = i18np("%1 minute", "%1 minutes", parsed);
+                    return normalized === minutesText ? parsed * 60 : parsed;
                 }
             }
 
