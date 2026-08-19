@@ -1076,6 +1076,31 @@ function usageRows(providerId, usage, source) {
     })).filter((row) => row.percentLeft !== null);
   }
 
+  // Upstream CodexBar exposes Antigravity's named quota windows separately
+  // from the generic primary/secondary summaries.
+  if (
+    normalizeProviderId(providerId) === "antigravity"
+    && Array.isArray(usage.extraRateWindows)
+    && usage.extraRateWindows.length > 0
+  ) {
+    return usage.extraRateWindows.map((row) => {
+      const window = row.window || {};
+      const usedPercent = numberOrNull(window.usedPercent);
+      const remainingPercent = numberOrNull(window.remainingPercent);
+      const percentLeft = remainingPercent !== null
+        ? remainingPercent
+        : usedPercent !== null
+          ? Math.max(0, Math.min(100, 100 - usedPercent))
+          : null;
+      return {
+        id: String(row.id || row.title || "usage"),
+        title: String(row.title || "Usage"),
+        percentLeft,
+        resetsAt: window.resetsAt || null,
+      };
+    }).filter((row) => row.percentLeft !== null);
+  }
+
   const labels = providerLabels(providerId);
   const windows = [
     ["primary", labels.session, usage.primary],
