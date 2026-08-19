@@ -155,6 +155,9 @@ if [[ "$use_mock" -eq 1 ]] && command -v node >/dev/null 2>&1; then
               const j=JSON.parse(s);
               if(!j || j.ok!==true) process.exit(2);
               if(!Array.isArray(j.entries) || j.entries.length<1) process.exit(3);
+              const codexEntries=j.entries.filter(e=>e.provider==="codex" && !e.error);
+              if(codexEntries.length<2) process.exit(5);
+              if(codexEntries.filter(e=>e.tokenUsage).length!==1) process.exit(6);
               console.log(j.entries.map(e=>e.provider).join(","));
             } catch { process.exit(4); }
           });

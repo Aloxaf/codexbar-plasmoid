@@ -782,12 +782,21 @@ function normalizeSnapshot(usagePayload, costPayload) {
   }
 
   const costEnabled = costEnabledProviders();
+  const costAssignedProviders = new Set();
 
   const entries = asArray(usagePayload).map((item) => {
     const providerId = item.provider || "unknown";
-    const cost = costEnabled.has(normalizeProviderId(providerId))
-      ? costByProvider.get(providerId)
-      : null;
+    let cost = null;
+    if (!item.error
+        && costEnabled.has(normalizeProviderId(providerId))
+        && !costAssignedProviders.has(providerId)) {
+      cost = costByProvider.get(providerId) || null;
+      if (cost) {
+        // Local cost has provider scope and no account identity. Assign it once
+        // instead of presenting the same history as each account's own usage.
+        costAssignedProviders.add(providerId);
+      }
+    }
     return normalizeProvider(item, cost);
   });
 

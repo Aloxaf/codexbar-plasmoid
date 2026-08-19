@@ -75,6 +75,20 @@ usage_json='[
     "status": { "indicator": "none", "description": "Operational" }
   },
   {
+    "provider": "codex",
+    "account": "mock-codex-second@example.com",
+    "source": "oauth",
+    "version": "0.0.0-mock",
+    "usage": {
+      "accountEmail": "mock-codex-second@example.com",
+      "loginMethod": "plus",
+      "updatedAt": "'"$iso_now"'",
+      "primary": { "usedPercent": 12, "remainingPercent": 88, "resetsAt": "'"$iso_now"'" },
+      "secondary": { "usedPercent": 30, "remainingPercent": 70, "resetsAt": "'"$iso_now"'" }
+    },
+    "status": { "indicator": "none", "description": "Operational" }
+  },
+  {
     "provider": "claude",
     "account": "mock-claude@example.com",
     "source": "cli",
