@@ -5,6 +5,7 @@ use cbc::Decryptor;
 use rusqlite::Connection;
 use std::collections::HashSet;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -29,6 +30,11 @@ const OPENCODE_DOMAINS: &[&str] = &["opencode.ai", "app.opencode.ai"];
 const OPENCODE_COOKIE_NAMES: &[&str] = &["auth", "__Host-auth"];
 const GROK_DOMAINS: &[&str] = &["grok.com", "www.grok.com", "x.ai", "accounts.x.ai"];
 const GROK_COOKIE_NAMES: &[&str] = &["sso", "sso-rw"];
+
+struct TemporaryCookieCopy {
+    path: PathBuf,
+    _directory: tempfile::TempDir,
+}
 
 pub struct CookieResolution {
     pub header: String,
@@ -360,7 +366,9 @@ fn read_chromium_cookies(
     strict_names: bool,
 ) -> Option<String> {
     let copied = copy_to_temp(cookies_path)?;
-    let conn = Connection::open_with_flags(&copied, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    let conn =
+        Connection::open_with_flags(&copied.path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .ok()?;
     let domains = domains_for(provider_id);
     let names = names_for(provider_id);
     let mut stmt = conn
@@ -403,9 +411,15 @@ fn read_chromium_cookies(
     }
 }
 
-fn read_firefox_cookies(cookies_path: &Path, provider_id: &str, strict_names: bool) -> Option<String> {
+fn read_firefox_cookies(
+    cookies_path: &Path,
+    provider_id: &str,
+    strict_names: bool,
+) -> Option<String> {
     let copied = copy_to_temp(cookies_path)?;
-    let conn = Connection::open_with_flags(&copied, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    let conn =
+        Connection::open_with_flags(&copied.path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .ok()?;
     let domains = domains_for(provider_id);
     let names = names_for(provider_id);
     let mut stmt = conn
@@ -613,13 +627,55 @@ fn looks_like_cookie_value(value: &str) -> bool {
     !value.is_empty() && !value.bytes().any(|byte| byte < 9 || (byte > 13 && byte < 32))
 }
 
-fn copy_to_temp(path: &Path) -> Option<PathBuf> {
-    let temp_dir = std::env::temp_dir().join(format!(
-        "codexbar-plasmoid-cookies-{}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&temp_dir).ok()?;
-    let copied = temp_dir.join(path.file_name()?);
+fn copy_to_temp(path: &Path) -> Option<TemporaryCookieCopy> {
+    let directory = tempfile::Builder::new()
+        .prefix("codexbar-plasmoid-cookies-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .ok()?;
+    let copied = directory.path().join(path.file_name()?);
     fs::copy(path, &copied).ok()?;
-    Some(copied)
+    Some(TemporaryCookieCopy {
+        path: copied,
+        _directory: directory,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn temporary_cookie_copy_is_private_and_removed_on_drop() {
+        // 浏览器 Cookie 副本只能在读取期间存在，并且不能暴露给其他本地用户。
+        let source_directory = tempfile::tempdir().expect("create source directory");
+        let source = source_directory.path().join("Cookies");
+        fs::write(&source, b"cookie database").expect("write source cookie database");
+
+        let copied = copy_to_temp(&source).expect("copy cookie database");
+        let temporary_directory = copied
+            .path
+            .parent()
+            .expect("temporary directory")
+            .to_path_buf();
+
+        assert_eq!(
+            fs::read(&copied.path).expect("read copied cookie database"),
+            b"cookie database"
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            fs::metadata(&temporary_directory)
+                .expect("read temporary directory metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+
+        drop(copied);
+        assert!(!temporary_directory.exists());
+    }
 }
