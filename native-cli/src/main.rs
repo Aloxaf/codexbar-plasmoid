@@ -1,6 +1,7 @@
 mod antigravity_auth;
 mod antigravity_oauth_discover;
 mod config;
+mod codex_cost;
 mod cookies;
 mod http;
 mod local_cost;
@@ -226,7 +227,7 @@ fn parse_args(args: &[String]) -> std::collections::HashMap<String, String> {
 
 fn print_help() {
     println!(
-        "codexbar-plasmoid — Linux-native usage fetcher for Antigravity, Cursor, Devin, Grok, OpenCode, and OpenCode Go
+        "codexbar-plasmoid — Linux-native usage fetcher for Codex, Antigravity, Cursor, Devin, Grok, OpenCode, and OpenCode Go
 
 Usage:
   codexbar-plasmoid usage --format json --json-only --provider <id> --source native|native-auth [--status] [--web-timeout <seconds>]
@@ -235,9 +236,10 @@ Usage:
   codexbar-plasmoid logout --provider antigravity [--account <email>] [--all]
 
 Providers:
-  antigravity, cursor, devin, grok, opencode, opencodego, all
+  codex, antigravity, cursor, devin, grok, opencode, opencodego, all
 
 Cost (token spend / API $):
+  codex — $CODEX_HOME or ~/.codex/{{sessions,archived_sessions}} rollout logs
   opencode, opencodego — ~/.local/share/opencode/*.db
   cursor — dashboard usage events (session cookie)
   grok — ~/.grok/sessions/**/updates.jsonl (costUsdTicks or per-model API rates)

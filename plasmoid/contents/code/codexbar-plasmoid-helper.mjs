@@ -139,11 +139,11 @@ const kdeProviderConfig = loadKdeProviderConfig();
 
 const nativeProviders = new Set(["antigravity", "cursor", "devin", "grok", "opencode", "opencodego"]);
 
-// Upstream codexbar cost only scans Claude/Codex local logs. Native cost covers
-// OpenCode SQLite, Cursor dashboard events, and Grok local session usage.
+// Keep Claude local-log cost on upstream CodexBar. Codex cost is scanned by the
+// bundled helper so completed-day totals stay stable alongside other native costs.
 // Antigravity / Devin only expose quota percentages (no absolute token history).
-const CODEXBAR_COST_PROVIDERS = new Set(["codex", "claude"]);
-const NATIVE_COST_PROVIDERS = new Set(["opencode", "opencodego", "cursor", "grok"]);
+const CODEXBAR_COST_PROVIDERS = new Set(["claude"]);
+const NATIVE_COST_PROVIDERS = new Set(["codex", "opencode", "opencodego", "cursor", "grok"]);
 
 const linuxAutoFallbacks = {
   codex: "cli",
@@ -528,7 +528,7 @@ function runCost() {
   }
 
   // When auto-discovery requested a bare "all" without an explicit list, still
-  // try native OpenCode costs so local spend shows even if usage cookies fail.
+  // Try every native cost backend so local spend shows even if usage fetching fails.
   if (provider === "all" && configs.every((config) => !config._fromConfigs)) {
     for (const providerId of NATIVE_COST_PROVIDERS) {
       if (!seenProviders.has(providerId)) {

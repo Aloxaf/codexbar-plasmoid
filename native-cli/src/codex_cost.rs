@@ -1,0 +1,1214 @@
+//! Stable Codex token and API-equivalent cost history from local rollout logs.
+//!
+//! Completed local-calendar days are immutable for this widget. The cache stores
+//! token buckets, not calculated dollars, and never exposes its representation to
+//! the CLI contract. Today's live logs are always parsed again.
+
+use crate::local_cost::{CostSnapshot, DailyCostPoint, ModelCostPoint};
+use anyhow::{anyhow, Context, Result};
+use chrono::{DateTime, Duration, Local, NaiveDate, TimeZone, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap};
+use std::env;
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+
+const CACHE_VERSION: u32 = 1;
+const HISTORY_DAYS: i64 = 30;
+const LONG_CONTEXT_THRESHOLD: u64 = 272_000;
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum SpeedTier {
+    Standard,
+    Fast,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ContextTier {
+    Standard,
+    Long,
+}
+
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TokenUsage {
+    input_tokens: u64,
+    cached_input_tokens: u64,
+    output_tokens: u64,
+    reasoning_output_tokens: u64,
+    total_tokens: u64,
+}
+
+impl TokenUsage {
+    fn normalized(mut self) -> Self {
+        self.cached_input_tokens = self.cached_input_tokens.min(self.input_tokens);
+        if self.total_tokens == 0 {
+            self.total_tokens = self.input_tokens.saturating_add(self.output_tokens);
+        }
+        self
+    }
+
+    fn subtract(self, previous: Option<Self>) -> Self {
+        let previous = previous.unwrap_or_default();
+        Self {
+            input_tokens: self.input_tokens.saturating_sub(previous.input_tokens),
+            cached_input_tokens: self
+                .cached_input_tokens
+                .saturating_sub(previous.cached_input_tokens),
+            output_tokens: self.output_tokens.saturating_sub(previous.output_tokens),
+            reasoning_output_tokens: self
+                .reasoning_output_tokens
+                .saturating_sub(previous.reasoning_output_tokens),
+            total_tokens: self.total_tokens.saturating_sub(previous.total_tokens),
+        }
+        .normalized()
+    }
+
+    fn is_empty(self) -> bool {
+        self.input_tokens == 0
+            && self.cached_input_tokens == 0
+            && self.output_tokens == 0
+            && self.reasoning_output_tokens == 0
+    }
+
+    fn add(&mut self, other: Self) {
+        self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
+        self.cached_input_tokens = self
+            .cached_input_tokens
+            .saturating_add(other.cached_input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
+        self.reasoning_output_tokens = self
+            .reasoning_output_tokens
+            .saturating_add(other.reasoning_output_tokens);
+        self.total_tokens = self.total_tokens.saturating_add(other.total_tokens);
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TokenBucket {
+    display_model: String,
+    billing_model: String,
+    speed: SpeedTier,
+    context: ContextTier,
+    usage: TokenUsage,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DayUsage {
+    buckets: Vec<TokenBucket>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CodexCostCache {
+    version: u32,
+    roots: Vec<String>,
+    days: BTreeMap<String, DayUsage>,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+enum EventSpeed {
+    Unknown,
+    Standard,
+    Fast,
+}
+
+impl EventSpeed {
+    fn cache_tier(self) -> SpeedTier {
+        match self {
+            Self::Fast => SpeedTier::Fast,
+            Self::Unknown | Self::Standard => SpeedTier::Standard,
+        }
+    }
+
+    fn dedupe_rank(self) -> u8 {
+        match self {
+            Self::Standard => 3,
+            Self::Fast => 2,
+            Self::Unknown => 1,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct UsageEvent {
+    timestamp_raw: String,
+    timestamp: DateTime<Utc>,
+    display_model: String,
+    billing_model: String,
+    speed: EventSpeed,
+    usage: TokenUsage,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, Hash)]
+struct EventKey {
+    timestamp: String,
+    billing_model: String,
+    usage: TokenUsage,
+}
+
+#[derive(Default)]
+struct SessionMetadata {
+    session_id: Option<String>,
+    parent_id: Option<String>,
+    forked_at: Option<DateTime<Utc>>,
+    fork_hint: bool,
+}
+
+struct ParsedSession {
+    metadata: SessionMetadata,
+    events: Vec<UsageEvent>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ModelPrice {
+    input: f64,
+    cached: f64,
+    output: f64,
+    fast_multiplier: f64,
+    long_context: bool,
+}
+
+/// Produce the existing provider-level cost shape while hiding rollout/cache details.
+pub fn fetch_codex_cost(home: &Path) -> Result<CostSnapshot> {
+    let roots = codex_roots(home);
+    let now = Local::now();
+    let cache_path = cache_path(home);
+    build_snapshot(&roots, &cache_path, now)
+}
+
+fn build_snapshot(
+    roots: &[PathBuf],
+    cache_path: &Path,
+    now: DateTime<Local>,
+) -> Result<CostSnapshot> {
+    let root_keys = roots
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    let today = now.date_naive();
+    let window = (0..HISTORY_DAYS)
+        .rev()
+        .map(|offset| today - Duration::days(offset))
+        .collect::<Vec<_>>();
+    let window_keys = window.iter().map(day_key).collect::<Vec<_>>();
+
+    let mut cache = read_cache(cache_path, &root_keys);
+    cache
+        .days
+        .retain(|key, _| window_keys.contains(key) && key != &day_key(&today));
+
+    let missing_days = window
+        .iter()
+        .copied()
+        .filter(|date| *date != today && !cache.days.contains_key(&day_key(date)))
+        .collect::<Vec<_>>();
+    let earliest_scan = missing_days.first().copied().unwrap_or(today);
+    let target_days = missing_days
+        .iter()
+        .copied()
+        .chain(std::iter::once(today))
+        .collect::<Vec<_>>();
+
+    let files = discover_rollouts(roots, earliest_scan, &now.timezone())?;
+    let parsed = files
+        .iter()
+        .map(|path| parse_session(path).with_context(|| format!("read {}", path.display())))
+        .collect::<Result<Vec<_>>>()?;
+    let events = deduplicated_events(parsed);
+    let scanned_days = aggregate_events(events, &target_days);
+
+    for date in missing_days {
+        let key = day_key(&date);
+        cache.days.insert(
+            key.clone(),
+            scanned_days.get(&key).cloned().unwrap_or_default(),
+        );
+    }
+    write_cache(cache_path, &cache)?;
+
+    let today_key = day_key(&today);
+    let today_usage = scanned_days.get(&today_key).cloned().unwrap_or_default();
+    let mut all_days = cache.days.clone();
+    all_days.insert(today_key.clone(), today_usage.clone());
+
+    if all_days.values().all(|day| day.buckets.is_empty()) {
+        return Err(anyhow!(
+            "No Codex token history found under {}.",
+            roots
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+
+    Ok(snapshot_from_days(
+        &all_days,
+        &today_key,
+        now.with_timezone(&Utc),
+    ))
+}
+
+fn codex_roots(home: &Path) -> Vec<PathBuf> {
+    let raw = env::var("CODEX_HOME").unwrap_or_default();
+    let mut roots = if raw.trim().is_empty() {
+        vec![home.join(".codex")]
+    } else {
+        raw.split(',')
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| expand_home(value, home))
+            .collect::<Vec<_>>()
+    };
+    roots.sort();
+    roots.dedup();
+    roots
+}
+
+fn expand_home(value: &str, home: &Path) -> PathBuf {
+    if value == "~" {
+        return home.to_path_buf();
+    }
+    value
+        .strip_prefix("~/")
+        .map(|rest| home.join(rest))
+        .unwrap_or_else(|| PathBuf::from(value))
+}
+
+fn cache_path(home: &Path) -> PathBuf {
+    let cache_home = env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".cache"));
+    cache_home
+        .join("codexbar-plasmoid")
+        .join("codex-cost-v1.json")
+}
+
+fn read_cache(path: &Path, roots: &[String]) -> CodexCostCache {
+    let parsed = fs::read(path)
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<CodexCostCache>(&raw).ok());
+    match parsed {
+        Some(cache) if cache.version == CACHE_VERSION && cache.roots == roots => cache,
+        _ => CodexCostCache {
+            version: CACHE_VERSION,
+            roots: roots.to_vec(),
+            days: BTreeMap::new(),
+        },
+    }
+}
+
+fn write_cache(path: &Path, cache: &CodexCostCache) -> Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow!("Invalid Codex cost cache path: {}", path.display()))?;
+    fs::create_dir_all(parent)?;
+    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+    let raw = serde_json::to_vec(cache)?;
+    fs::write(&temporary, raw)?;
+    fs::rename(&temporary, path)?;
+    Ok(())
+}
+
+fn discover_rollouts(
+    roots: &[PathBuf],
+    earliest: NaiveDate,
+    timezone: &Local,
+) -> Result<Vec<PathBuf>> {
+    let cutoff = timezone
+        .from_local_datetime(
+            &earliest
+                .and_hms_opt(0, 0, 0)
+                .ok_or_else(|| anyhow!("Invalid local day {earliest}"))?,
+        )
+        .earliest()
+        .ok_or_else(|| anyhow!("Cannot resolve local day {earliest}"))?
+        .with_timezone(&Utc);
+    let mut selected = BTreeMap::<String, PathBuf>::new();
+
+    for (root_index, root) in roots.iter().enumerate() {
+        for directory in ["archived_sessions", "sessions"] {
+            let base = root.join(directory);
+            let mut candidates = Vec::new();
+            collect_jsonl(&base, &mut candidates)?;
+            for path in candidates {
+                if !file_might_include(&path, earliest, cutoff) {
+                    continue;
+                }
+                let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                    continue;
+                };
+                // Session ids are unique within one CODEX_HOME. Prefixing the root
+                // preserves identically named sessions from explicitly separate homes.
+                selected.insert(format!("{root_index}:{name}"), path);
+            }
+        }
+    }
+    Ok(selected.into_values().collect())
+}
+
+fn collect_jsonl(directory: &Path, output: &mut Vec<PathBuf>) -> Result<()> {
+    if !directory.is_dir() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let path = entry.path();
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            collect_jsonl(&path, output)?;
+        } else if file_type.is_file()
+            && path.extension().and_then(|ext| ext.to_str()) == Some("jsonl")
+        {
+            output.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn file_might_include(path: &Path, earliest: NaiveDate, cutoff: DateTime<Utc>) -> bool {
+    if rollout_date(path).is_some_and(|date| date >= earliest) {
+        return true;
+    }
+    fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .map(DateTime::<Utc>::from)
+        .is_some_and(|modified| modified >= cutoff)
+}
+
+fn rollout_date(path: &Path) -> Option<NaiveDate> {
+    let name = path.file_name()?.to_str()?;
+    let start = name.find("rollout-")? + "rollout-".len();
+    let value = name.get(start..start + 10)?;
+    NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()
+}
+
+fn parse_session(path: &Path) -> Result<ParsedSession> {
+    let file = File::open(path)?;
+    let mut reader = BufReader::new(file);
+    let mut buffer = Vec::new();
+    let mut metadata = SessionMetadata::default();
+    let mut events = Vec::new();
+    let mut current_model: Option<String> = None;
+    let mut current_speed = EventSpeed::Unknown;
+    let mut previous_total: Option<TokenUsage> = None;
+
+    loop {
+        buffer.clear();
+        if reader.read_until(b'\n', &mut buffer)? == 0 {
+            break;
+        }
+        if !contains_any_marker(&buffer) {
+            continue;
+        }
+        let Ok(value) = serde_json::from_slice::<Value>(&buffer) else {
+            continue;
+        };
+        let event_type = value
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let payload = value.get("payload").and_then(Value::as_object);
+
+        if event_type == "session_meta" {
+            if let Some(payload) = payload {
+                metadata.session_id = metadata
+                    .session_id
+                    .take()
+                    .or_else(|| string_field(payload, &["id", "session_id"]));
+                metadata.parent_id = metadata
+                    .parent_id
+                    .take()
+                    .or_else(|| string_field(payload, &["forked_from_id", "parent_thread_id"]))
+                    .or_else(|| {
+                        recursive_string(&Value::Object(payload.clone()), "parent_thread_id")
+                    });
+                metadata.forked_at = metadata
+                    .forked_at
+                    .or_else(|| timestamp_from_value(value.get("timestamp")))
+                    .or_else(|| timestamp_from_value(payload.get("timestamp")));
+                metadata.fork_hint |= metadata.parent_id.is_some();
+            }
+            continue;
+        }
+
+        if buffer
+            .windows(b"thread_spawn".len())
+            .any(|part| part == b"thread_spawn")
+        {
+            metadata.fork_hint = true;
+            metadata.parent_id = metadata
+                .parent_id
+                .take()
+                .or_else(|| recursive_string(&value, "parent_thread_id"));
+        }
+
+        if event_type == "turn_context" {
+            if let Some(payload) = payload.and_then(model_from_object) {
+                current_model = Some(payload);
+            }
+            continue;
+        }
+
+        if event_type == "thread_settings_applied"
+            || payload
+                .and_then(|payload| payload.get("type"))
+                .and_then(Value::as_str)
+                == Some("thread_settings_applied")
+        {
+            let service_tier = value
+                .get("service_tier")
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    payload
+                        .and_then(|payload| payload.get("service_tier"))
+                        .and_then(Value::as_str)
+                })
+                .or_else(|| {
+                    payload
+                        .and_then(|payload| payload.get("thread_settings"))
+                        .and_then(Value::as_object)
+                        .and_then(|settings| settings.get("service_tier"))
+                        .and_then(Value::as_str)
+                });
+            if let Some(tier) = service_tier {
+                current_speed = match tier {
+                    "default" | "standard" => EventSpeed::Standard,
+                    "fast" | "priority" => EventSpeed::Fast,
+                    _ => EventSpeed::Unknown,
+                };
+            }
+            continue;
+        }
+
+        if event_type != "event_msg" {
+            continue;
+        }
+        let Some(payload) = payload else {
+            continue;
+        };
+        if payload.get("type").and_then(Value::as_str) != Some("token_count") {
+            continue;
+        }
+        let Some(timestamp_raw) = value.get("timestamp").and_then(Value::as_str) else {
+            continue;
+        };
+        let Ok(timestamp) = DateTime::parse_from_rfc3339(timestamp_raw) else {
+            continue;
+        };
+        let Some(info) = payload.get("info").and_then(Value::as_object) else {
+            continue;
+        };
+        let total = info.get("total_token_usage").and_then(usage_from_value);
+        let last = info.get("last_token_usage").and_then(usage_from_value);
+        let usage = if let Some(last) = last {
+            if total.is_some() && total == previous_total {
+                continue;
+            }
+            last.normalized()
+        } else if let Some(total) = total {
+            total.subtract(previous_total)
+        } else {
+            continue;
+        };
+        if let Some(total) = total {
+            previous_total = Some(total.normalized());
+        }
+        if usage.is_empty() {
+            continue;
+        }
+
+        let display_model = model_from_object(payload)
+            .or_else(|| model_from_object(info))
+            .or_else(|| current_model.clone())
+            .unwrap_or_else(|| "gpt-5".to_string());
+        let billing_model = billing_model(&display_model, timestamp_raw);
+        events.push(UsageEvent {
+            timestamp_raw: timestamp_raw.to_string(),
+            timestamp: timestamp.with_timezone(&Utc),
+            display_model,
+            billing_model,
+            speed: current_speed,
+            usage,
+        });
+    }
+
+    Ok(ParsedSession { metadata, events })
+}
+
+fn contains_any_marker(buffer: &[u8]) -> bool {
+    [
+        b"\"session_meta\"".as_slice(),
+        b"\"turn_context\"".as_slice(),
+        b"\"thread_settings_applied\"".as_slice(),
+        b"\"token_count\"".as_slice(),
+        b"thread_spawn".as_slice(),
+    ]
+    .iter()
+    .any(|needle| buffer.windows(needle.len()).any(|part| part == *needle))
+}
+
+fn string_field(object: &serde_json::Map<String, Value>, names: &[&str]) -> Option<String> {
+    names.iter().find_map(|name| {
+        object
+            .get(*name)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    })
+}
+
+fn recursive_string(value: &Value, key: &str) -> Option<String> {
+    match value {
+        Value::Object(object) => object
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| {
+                object
+                    .values()
+                    .find_map(|child| recursive_string(child, key))
+            }),
+        Value::Array(values) => values.iter().find_map(|child| recursive_string(child, key)),
+        _ => None,
+    }
+}
+
+fn timestamp_from_value(value: Option<&Value>) -> Option<DateTime<Utc>> {
+    value
+        .and_then(Value::as_str)
+        .and_then(|raw| DateTime::parse_from_rfc3339(raw).ok())
+        .map(|value| value.with_timezone(&Utc))
+}
+
+fn model_from_object(object: &serde_json::Map<String, Value>) -> Option<String> {
+    string_field(object, &["model", "model_name"]).or_else(|| {
+        object
+            .get("metadata")
+            .and_then(Value::as_object)
+            .and_then(|metadata| string_field(metadata, &["model"]))
+    })
+}
+
+fn usage_from_value(value: &Value) -> Option<TokenUsage> {
+    let object = value.as_object()?;
+    Some(
+        TokenUsage {
+            input_tokens: unsigned_field(object, &["input_tokens", "prompt_tokens", "input"]),
+            cached_input_tokens: unsigned_field(
+                object,
+                &[
+                    "cached_input_tokens",
+                    "cache_read_input_tokens",
+                    "cached_tokens",
+                ],
+            ),
+            output_tokens: unsigned_field(
+                object,
+                &["output_tokens", "completion_tokens", "output"],
+            ),
+            reasoning_output_tokens: unsigned_field(
+                object,
+                &["reasoning_output_tokens", "reasoning_tokens"],
+            ),
+            total_tokens: unsigned_field(object, &["total_tokens", "total"]),
+        }
+        .normalized(),
+    )
+}
+
+fn unsigned_field(object: &serde_json::Map<String, Value>, names: &[&str]) -> u64 {
+    names
+        .iter()
+        .find_map(|name| object.get(*name).and_then(unsigned_value))
+        .unwrap_or(0)
+}
+
+fn unsigned_value(value: &Value) -> Option<u64> {
+    value
+        .as_u64()
+        .or_else(|| value.as_i64().and_then(|value| u64::try_from(value).ok()))
+        .or_else(|| value.as_str().and_then(|value| value.parse::<u64>().ok()))
+}
+
+fn billing_model(display_model: &str, timestamp: &str) -> String {
+    if display_model != "codex-auto-review" {
+        return display_model.to_string();
+    }
+    let date = timestamp.get(..10).unwrap_or_default();
+    if date >= "2026-07-09" {
+        "gpt-5.6-terra".to_string()
+    } else {
+        // The local pricing contract maps both the 2026-06-29 transition and
+        // older review records to gpt-5.4.
+        "gpt-5.4".to_string()
+    }
+}
+
+fn deduplicated_events(mut sessions: Vec<ParsedSession>) -> Vec<UsageEvent> {
+    let by_session_id = sessions
+        .iter()
+        .enumerate()
+        .filter_map(|(index, session)| {
+            session
+                .metadata
+                .session_id
+                .as_ref()
+                .map(|id| (id.clone(), index))
+        })
+        .collect::<HashMap<_, _>>();
+
+    for index in 0..sessions.len() {
+        if !sessions[index].metadata.fork_hint {
+            continue;
+        }
+        let parent_prefix = sessions[index]
+            .metadata
+            .parent_id
+            .as_ref()
+            .and_then(|parent_id| by_session_id.get(parent_id))
+            .map(|parent_index| {
+                let forked_at = sessions[index].metadata.forked_at;
+                sessions[*parent_index]
+                    .events
+                    .iter()
+                    .filter(|event| forked_at.is_none_or(|forked_at| event.timestamp <= forked_at))
+                    .map(|event| event.usage)
+                    .collect::<Vec<_>>()
+            });
+
+        let matched = parent_prefix
+            .as_ref()
+            .map(|prefix| {
+                sessions[index]
+                    .events
+                    .iter()
+                    .zip(prefix)
+                    .take_while(|(event, usage)| event.usage == **usage)
+                    .count()
+            })
+            .unwrap_or(0);
+        if matched > 0 {
+            sessions[index].events.drain(..matched);
+        } else {
+            remove_dense_replay_prefix(&mut sessions[index].events);
+        }
+    }
+
+    let mut unique = HashMap::<EventKey, UsageEvent>::new();
+    for event in sessions.into_iter().flat_map(|session| session.events) {
+        let key = EventKey {
+            timestamp: event.timestamp_raw.clone(),
+            billing_model: event.billing_model.clone(),
+            usage: event.usage,
+        };
+        match unique.get(&key) {
+            Some(existing)
+                if existing.speed.dedupe_rank() > event.speed.dedupe_rank()
+                    || (existing.speed.dedupe_rank() == event.speed.dedupe_rank()
+                        && existing.display_model == "codex-auto-review") => {}
+            _ => {
+                unique.insert(key, event);
+            }
+        }
+    }
+    unique.into_values().collect()
+}
+
+fn remove_dense_replay_prefix(events: &mut Vec<UsageEvent>) {
+    if events.len() < 2 {
+        return;
+    }
+    let first_gap = events[1]
+        .timestamp
+        .signed_duration_since(events[0].timestamp)
+        .num_milliseconds();
+    if !(0..=1_000).contains(&first_gap) {
+        return;
+    }
+    let mut end = 2;
+    while end < events.len() {
+        let gap = events[end]
+            .timestamp
+            .signed_duration_since(events[end - 1].timestamp)
+            .num_milliseconds();
+        if !(0..=1_000).contains(&gap) {
+            break;
+        }
+        end += 1;
+    }
+    events.drain(..end);
+}
+
+fn aggregate_events(
+    events: Vec<UsageEvent>,
+    target_days: &[NaiveDate],
+) -> BTreeMap<String, DayUsage> {
+    let targets = target_days.iter().map(day_key).collect::<Vec<_>>();
+    let mut aggregated =
+        BTreeMap::<String, HashMap<(String, String, SpeedTier, ContextTier), TokenUsage>>::new();
+    for event in events {
+        let key = event
+            .timestamp
+            .with_timezone(&Local)
+            .format("%Y-%m-%d")
+            .to_string();
+        if !targets.contains(&key) {
+            continue;
+        }
+        let context = if price_for(&event.billing_model).is_some_and(|price| {
+            price.long_context && event.usage.input_tokens > LONG_CONTEXT_THRESHOLD
+        }) {
+            ContextTier::Long
+        } else {
+            ContextTier::Standard
+        };
+        let bucket_key = (
+            event.display_model,
+            event.billing_model,
+            event.speed.cache_tier(),
+            context,
+        );
+        aggregated
+            .entry(key)
+            .or_default()
+            .entry(bucket_key)
+            .or_default()
+            .add(event.usage);
+    }
+
+    aggregated
+        .into_iter()
+        .map(|(day, buckets)| {
+            let mut buckets = buckets
+                .into_iter()
+                .map(
+                    |((display_model, billing_model, speed, context), usage)| TokenBucket {
+                        display_model,
+                        billing_model,
+                        speed,
+                        context,
+                        usage,
+                    },
+                )
+                .collect::<Vec<_>>();
+            buckets.sort_by(|a, b| {
+                a.display_model
+                    .cmp(&b.display_model)
+                    .then_with(|| a.billing_model.cmp(&b.billing_model))
+                    .then_with(|| format!("{:?}", a.speed).cmp(&format!("{:?}", b.speed)))
+                    .then_with(|| format!("{:?}", a.context).cmp(&format!("{:?}", b.context)))
+            });
+            (day, DayUsage { buckets })
+        })
+        .collect()
+}
+
+fn snapshot_from_days(
+    days: &BTreeMap<String, DayUsage>,
+    today_key: &str,
+    updated_at: DateTime<Utc>,
+) -> CostSnapshot {
+    let mut session_cost = 0.0;
+    let mut session_tokens = 0_u64;
+    let mut total_cost = 0.0;
+    let mut total_tokens = 0_u64;
+    let mut daily = Vec::new();
+
+    for (date, usage) in days {
+        let point = day_cost_point(date, usage);
+        if date == today_key {
+            session_cost = point.total_cost;
+            session_tokens = point.total_tokens as u64;
+        }
+        total_cost += point.total_cost;
+        total_tokens = total_tokens.saturating_add(point.total_tokens as u64);
+        if point.total_tokens > 0 {
+            daily.push(point);
+        }
+    }
+
+    CostSnapshot {
+        provider: "codex".to_string(),
+        source: "local".to_string(),
+        session_cost_usd: round_money(session_cost),
+        session_tokens: clamp_i64(session_tokens),
+        last30_days_cost_usd: round_money(total_cost),
+        last30_days_tokens: clamp_i64(total_tokens),
+        currency_code: "USD".to_string(),
+        session_label: "Today".to_string(),
+        last30_days_label: "30d".to_string(),
+        updated_at,
+        daily,
+    }
+}
+
+fn day_cost_point(date: &str, day: &DayUsage) -> DailyCostPoint {
+    let mut models = BTreeMap::<String, (f64, u64)>::new();
+    let mut total_cost = 0.0;
+    let mut total_tokens = 0_u64;
+    for bucket in &day.buckets {
+        let cost = bucket_cost(bucket);
+        total_cost += cost;
+        total_tokens = total_tokens.saturating_add(bucket.usage.total_tokens);
+        let model = models.entry(bucket.display_model.clone()).or_default();
+        model.0 += cost;
+        model.1 = model.1.saturating_add(bucket.usage.total_tokens);
+    }
+    let mut model_breakdowns = models
+        .into_iter()
+        .map(|(model_name, (cost, tokens))| ModelCostPoint {
+            model_name,
+            cost: round_money(cost),
+            total_tokens: clamp_i64(tokens),
+        })
+        .collect::<Vec<_>>();
+    model_breakdowns.sort_by(|a, b| {
+        b.cost
+            .partial_cmp(&a.cost)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.total_tokens.cmp(&a.total_tokens))
+            .then_with(|| a.model_name.cmp(&b.model_name))
+    });
+    DailyCostPoint {
+        date: date.to_string(),
+        total_cost: round_money(total_cost),
+        total_tokens: clamp_i64(total_tokens),
+        model_breakdowns,
+    }
+}
+
+fn bucket_cost(bucket: &TokenBucket) -> f64 {
+    let Some(price) = price_for(&bucket.billing_model) else {
+        return 0.0;
+    };
+    let long_input = if bucket.context == ContextTier::Long {
+        2.0
+    } else {
+        1.0
+    };
+    let long_output = if bucket.context == ContextTier::Long {
+        1.5
+    } else {
+        1.0
+    };
+    let speed = if bucket.speed == SpeedTier::Fast {
+        price.fast_multiplier
+    } else {
+        1.0
+    };
+    let uncached = bucket
+        .usage
+        .input_tokens
+        .saturating_sub(bucket.usage.cached_input_tokens) as f64;
+    let cost = uncached * price.input * long_input
+        + bucket.usage.cached_input_tokens as f64 * price.cached * long_input
+        + bucket.usage.output_tokens as f64 * price.output * long_output;
+    cost * speed / 1_000_000.0
+}
+
+fn price_for(model: &str) -> Option<ModelPrice> {
+    let price = match model {
+        "gpt-5" => (1.25, 0.125, 10.0, 1.0, false),
+        "gpt-5.3-codex-spark" => (1.75, 0.175, 14.0, 1.0, false),
+        "gpt-5.6-sol" => (4.0, 0.4, 20.0, 2.0, true),
+        "gpt-5.6-terra" => (2.0, 0.2, 12.0, 2.0, true),
+        "gpt-5.6-luna" => (0.2, 0.02, 1.2, 2.0, true),
+        "gpt-5.5" => (5.0, 0.5, 30.0, 2.5, true),
+        "gpt-5.4" => (2.5, 0.25, 15.0, 2.0, true),
+        "gpt-5.4-mini" => (0.75, 0.075, 4.5, 1.0, false),
+        "gpt-5.4-nano" => (0.2, 0.02, 1.25, 1.0, false),
+        "gpt-5.3-codex" => (1.75, 0.175, 14.0, 2.0, false),
+        _ => return None,
+    };
+    Some(ModelPrice {
+        input: price.0,
+        cached: price.1,
+        output: price.2,
+        fast_multiplier: price.3,
+        long_context: price.4,
+    })
+}
+
+fn day_key(date: &NaiveDate) -> String {
+    date.format("%Y-%m-%d").to_string()
+}
+
+fn clamp_i64(value: u64) -> i64 {
+    value.min(i64::MAX as u64) as i64
+}
+
+fn round_money(value: f64) -> f64 {
+    if !value.is_finite() {
+        return 0.0;
+    }
+    (value * 1_000_000.0).round() / 1_000_000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn utc_now(value: &str) -> DateTime<Local> {
+        DateTime::parse_from_rfc3339(value)
+            .unwrap()
+            .with_timezone(&Local)
+    }
+
+    fn write_rollout(root: &Path, name: &str, lines: &[Value]) -> PathBuf {
+        let directory = root.join("sessions/2026/08/25");
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join(name);
+        let body = lines
+            .iter()
+            .map(|line| serde_json::to_string(line).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(&path, format!("{body}\n")).unwrap();
+        path
+    }
+
+    fn token_line(timestamp: &str, last: TokenUsage, total: TokenUsage) -> Value {
+        serde_json::json!({
+            "timestamp": timestamp,
+            "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "info": {
+                    "last_token_usage": {
+                        "input_tokens": last.input_tokens,
+                        "cached_input_tokens": last.cached_input_tokens,
+                        "output_tokens": last.output_tokens,
+                        "reasoning_output_tokens": last.reasoning_output_tokens,
+                        "total_tokens": last.total_tokens,
+                    },
+                    "total_token_usage": {
+                        "input_tokens": total.input_tokens,
+                        "cached_input_tokens": total.cached_input_tokens,
+                        "output_tokens": total.output_tokens,
+                        "reasoning_output_tokens": total.reasoning_output_tokens,
+                        "total_tokens": total.total_tokens,
+                    },
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn scanner_deduplicates_cumulative_and_copied_events() {
+        // Repeated cumulative totals and copied rollout files must not change a completed day.
+        let temp = TempDir::new().unwrap();
+        let root = temp.path().join(".codex");
+        let usage = TokenUsage {
+            input_tokens: 1_000,
+            cached_input_tokens: 400,
+            output_tokens: 100,
+            reasoning_output_tokens: 20,
+            total_tokens: 1_100,
+        };
+        let lines = vec![
+            serde_json::json!({"timestamp":"2026-08-24T10:00:00Z","type":"turn_context","payload":{"model":"gpt-5.4"}}),
+            token_line("2026-08-24T10:00:01Z", usage, usage),
+            token_line("2026-08-24T10:00:02Z", usage, usage),
+        ];
+        write_rollout(&root, "rollout-2026-08-24T10-00-00-a.jsonl", &lines);
+        write_rollout(&root, "rollout-2026-08-24T10-00-00-b.jsonl", &lines);
+
+        let files = discover_rollouts(
+            &[root],
+            NaiveDate::from_ymd_opt(2026, 8, 24).unwrap(),
+            &Local,
+        )
+        .unwrap();
+        let sessions = files
+            .iter()
+            .map(|path| parse_session(path).unwrap())
+            .collect();
+        let days = aggregate_events(
+            deduplicated_events(sessions),
+            &[NaiveDate::from_ymd_opt(2026, 8, 24).unwrap()],
+        );
+        let point = day_cost_point("2026-08-24", days.get("2026-08-24").unwrap());
+        assert_eq!(point.total_tokens, 1_100);
+        assert!((point.total_cost - 0.0031).abs() < 1e-9);
+    }
+
+    #[test]
+    fn pricing_keeps_speed_and_context_buckets_separate() {
+        let usage = TokenUsage {
+            input_tokens: 300_000,
+            cached_input_tokens: 100_000,
+            output_tokens: 10_000,
+            reasoning_output_tokens: 2_000,
+            total_tokens: 310_000,
+        };
+        let standard = TokenBucket {
+            display_model: "gpt-5.6-terra".to_string(),
+            billing_model: "gpt-5.6-terra".to_string(),
+            speed: SpeedTier::Standard,
+            context: ContextTier::Long,
+            usage,
+        };
+        let fast = TokenBucket {
+            speed: SpeedTier::Fast,
+            ..standard.clone()
+        };
+        assert!((bucket_cost(&standard) - 1.02).abs() < 1e-9);
+        assert!((bucket_cost(&fast) - 2.04).abs() < 1e-9);
+    }
+
+    #[test]
+    fn sol_short_context_uses_current_static_price() {
+        let bucket = TokenBucket {
+            display_model: "gpt-5.6-sol".to_string(),
+            billing_model: "gpt-5.6-sol".to_string(),
+            speed: SpeedTier::Standard,
+            context: ContextTier::Standard,
+            usage: TokenUsage {
+                input_tokens: 2_000_000,
+                cached_input_tokens: 1_000_000,
+                output_tokens: 1_000_000,
+                reasoning_output_tokens: 0,
+                total_tokens: 3_000_000,
+            },
+        };
+        assert!((bucket_cost(&bucket) - 24.4).abs() < 1e-9);
+    }
+
+    #[test]
+    fn completed_day_cache_is_not_rewritten_after_source_disappears() {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path().join(".codex");
+        let cache = temp.path().join("cache/codex.json");
+        let usage = TokenUsage {
+            input_tokens: 100,
+            cached_input_tokens: 0,
+            output_tokens: 10,
+            reasoning_output_tokens: 0,
+            total_tokens: 110,
+        };
+        let path = write_rollout(
+            &root,
+            "rollout-2026-08-24T10-00-00-a.jsonl",
+            &[
+                serde_json::json!({"timestamp":"2026-08-24T10:00:00Z","type":"turn_context","payload":{"model":"gpt-5"}}),
+                token_line("2026-08-24T10:00:01Z", usage, usage),
+            ],
+        );
+        let first =
+            build_snapshot(&[root.clone()], &cache, utc_now("2026-08-25T12:00:00Z")).unwrap();
+        fs::remove_file(path).unwrap();
+        let second = build_snapshot(&[root], &cache, utc_now("2026-08-25T12:05:00Z")).unwrap();
+        assert_eq!(first.last30_days_tokens, second.last30_days_tokens);
+        assert_eq!(first.last30_days_cost_usd, second.last30_days_cost_usd);
+    }
+
+    #[test]
+    fn service_tier_state_applies_to_following_token_events() {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path().join(".codex");
+        let usage = TokenUsage {
+            input_tokens: 1_000,
+            cached_input_tokens: 0,
+            output_tokens: 100,
+            reasoning_output_tokens: 0,
+            total_tokens: 1_100,
+        };
+        let path = write_rollout(
+            &root,
+            "rollout-2026-08-25T10-00-00-a.jsonl",
+            &[
+                serde_json::json!({"timestamp":"2026-08-25T10:00:00Z","type":"turn_context","payload":{"model":"gpt-5.6-sol"}}),
+                serde_json::json!({"timestamp":"2026-08-25T10:00:00Z","type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"service_tier":"priority"}}}),
+                token_line("2026-08-25T10:00:01Z", usage, usage),
+            ],
+        );
+        let parsed = parse_session(&path).unwrap();
+        assert_eq!(parsed.events.len(), 1);
+        assert_eq!(parsed.events[0].speed, EventSpeed::Fast);
+    }
+
+    #[test]
+    fn completed_day_cache_keeps_speed_and_context_dimensions() {
+        // The public snapshot is summed, but the persisted token ledger must retain
+        // both dimensions for a future UI that presents them separately.
+        let temp = TempDir::new().unwrap();
+        let root = temp.path().join(".codex");
+        let cache_path = temp.path().join("cache/codex.json");
+        let long_usage = TokenUsage {
+            input_tokens: 300_000,
+            cached_input_tokens: 100_000,
+            output_tokens: 10_000,
+            reasoning_output_tokens: 2_000,
+            total_tokens: 310_000,
+        };
+        let short_usage = TokenUsage {
+            input_tokens: 1_000,
+            cached_input_tokens: 100,
+            output_tokens: 100,
+            reasoning_output_tokens: 10,
+            total_tokens: 1_100,
+        };
+        let mut cumulative = long_usage;
+        cumulative.add(short_usage);
+        write_rollout(
+            &root,
+            "rollout-2026-08-24T10-00-00-a.jsonl",
+            &[
+                serde_json::json!({"timestamp":"2026-08-24T10:00:00Z","type":"turn_context","payload":{"model":"gpt-5.6-terra"}}),
+                serde_json::json!({"timestamp":"2026-08-24T10:00:00Z","type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"service_tier":"standard"}}}),
+                token_line("2026-08-24T10:00:01Z", long_usage, long_usage),
+                serde_json::json!({"timestamp":"2026-08-24T10:00:02Z","type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"service_tier":"priority"}}}),
+                token_line("2026-08-24T10:00:03Z", short_usage, cumulative),
+            ],
+        );
+
+        build_snapshot(
+            &[root.clone()],
+            &cache_path,
+            utc_now("2026-08-25T12:00:00Z"),
+        )
+        .unwrap();
+        let cache = read_cache(&cache_path, &[root.to_string_lossy().into_owned()]);
+        let buckets = &cache.days["2026-08-24"].buckets;
+        assert_eq!(buckets.len(), 2);
+        assert!(buckets.iter().any(|bucket| {
+            bucket.speed == SpeedTier::Standard && bucket.context == ContextTier::Long
+        }));
+        assert!(buckets.iter().any(|bucket| {
+            bucket.speed == SpeedTier::Fast && bucket.context == ContextTier::Standard
+        }));
+    }
+
+    #[test]
+    fn dense_replay_fallback_does_not_drop_out_of_order_events() {
+        let usage = TokenUsage {
+            input_tokens: 1,
+            total_tokens: 1,
+            ..TokenUsage::default()
+        };
+        let event = |timestamp: &str| UsageEvent {
+            timestamp_raw: timestamp.to_string(),
+            timestamp: DateTime::parse_from_rfc3339(timestamp)
+                .unwrap()
+                .with_timezone(&Utc),
+            display_model: "gpt-5".to_string(),
+            billing_model: "gpt-5".to_string(),
+            speed: EventSpeed::Unknown,
+            usage,
+        };
+        let mut events = vec![event("2026-08-25T10:00:01Z"), event("2026-08-25T10:00:00Z")];
+        remove_dense_replay_prefix(&mut events);
+        assert_eq!(events.len(), 2);
+    }
+}

@@ -2,7 +2,7 @@
 name = "codexbar-plasmoid"
 version = "0.1.6"
 edition = "2021"
-description = "Linux-native usage fetcher for Cursor, OpenCode, and OpenCode Go"
+description = "Linux-native usage and local cost fetcher for the CodexBar Plasma widget"
 authors = ["slopfire"]
 license = "MIT"
 repository = "https://github.com/slopfire/codexbar-plasmoid.git"

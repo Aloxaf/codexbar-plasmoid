@@ -239,13 +239,15 @@ The widget uses:
 
 ```sh
 codexbar usage --format json --json-only --provider <provider> --source <source>
-codexbar cost --format json --json-only --provider <provider>
+codexbar cost --format json --json-only --provider claude
+codexbar-plasmoid cost --format json --json-only --provider codex
 ```
 
 Provider status, credits, account selection, email anonymization, and local cost history are controlled through the
 plasmoid settings and mapped to the corresponding CodexBar CLI flags. The helper calls `codexbar usage` once per
 configured provider so each provider can use its own source mode. Cost lookup is best effort: a cost failure is displayed
-as `costError` but does not discard successful usage data.
+as `costError` but does not discard successful usage data. Codex cost comes from the bundled native helper; Claude cost
+continues to use the upstream CodexBar CLI.
 
 ## Linux Helper
 

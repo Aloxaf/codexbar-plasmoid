@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Install a deterministic mock `codexbar` for helper/UI tests (does not touch host Plasma).
+# Install deterministic upstream and native CLI mocks for helper/UI tests.
 #
 # Usage:
 #   ./scripts/setup-mock-cli.sh
 #   PATH="$(./scripts/setup-mock-cli.sh --print-bin):$PATH" ...
 #
-# The mock lives under $CODEXBAR_MOCK_DIR (default /tmp/codexbar-plasma-mock).
+# The mocks live under $CODEXBAR_MOCK_DIR (default /tmp/codexbar-plasma-mock).
 
 set -euo pipefail
 
@@ -20,6 +20,7 @@ fi
 
 mkdir -p "$CODEXBAR_MOCK_DIR"
 mock_bin="$CODEXBAR_MOCK_DIR/codexbar"
+native_mock_bin="$CODEXBAR_MOCK_DIR/codexbar-plasmoid"
 
 cat >"$mock_bin" <<'MOCK'
 #!/usr/bin/env bash
@@ -107,19 +108,6 @@ usage_json='[
 
 cost_json='[
   {
-    "provider": "codex",
-    "sessionCostUSD": 2.45,
-    "sessionTokens": 128000,
-    "last30DaysCostUSD": 41.2,
-    "last30DaysTokens": 2180000,
-    "currencyCode": "USD",
-    "updatedAt": "'"$iso_now"'",
-    "daily": [
-      { "date": "'"$day1"'", "costUSD": 1.1, "totalTokens": 50000, "modelBreakdowns": [ { "name": "gpt-mock", "costUSD": 1.1, "totalTokens": 50000 } ] },
-      { "date": "'"$day0"'", "costUSD": 2.45, "totalTokens": 128000, "modelBreakdowns": [ { "name": "gpt-mock", "costUSD": 2.45, "totalTokens": 128000 } ] }
-    ]
-  },
-  {
     "provider": "claude",
     "sessionCostUSD": 0.8,
     "sessionTokens": 40000,
@@ -128,7 +116,7 @@ cost_json='[
     "currencyCode": "USD",
     "updatedAt": "'"$iso_now"'",
     "daily": [
-      { "date": "'"$day0"'", "costUSD": 0.8, "totalTokens": 40000, "modelBreakdowns": [ { "name": "claude-mock", "costUSD": 0.8, "totalTokens": 40000 } ] }
+      { "date": "'"$day0"'", "totalCost": 0.8, "totalTokens": 40000, "modelBreakdowns": [ { "name": "claude-upstream-mock", "costUSD": 0.8, "totalTokens": 40000 } ] }
     ]
   }
 ]'
@@ -152,9 +140,55 @@ MOCK
 
 chmod +x "$mock_bin"
 
+cat >"$native_mock_bin" <<'MOCK'
+#!/usr/bin/env bash
+# Deterministic bundled native CLI mock for plasmoid tests.
+set -euo pipefail
+
+cmd="${1:-}"
+shift || true
+provider="all"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --provider) provider="${2:-all}"; shift 2 ;;
+    --format) shift 2 || true ;;
+    --json-only) shift ;;
+    *) shift ;;
+  esac
+done
+
+iso_now="$(date -u +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo "2026-07-26T12:00:00Z")"
+day0="$(date -u +"%Y-%m-%d" 2>/dev/null || echo "2026-07-26")"
+day1="$(date -u -d 'yesterday' +"%Y-%m-%d" 2>/dev/null || echo "2026-07-25")"
+
+if [[ "$cmd" == "cost" && ( "$provider" == "codex" || "$provider" == "all" ) ]]; then
+  printf '%s\n' '[
+    {
+      "provider": "codex",
+      "sessionCostUSD": 3.21,
+      "sessionTokens": 333000,
+      "last30DaysCostUSD": 54.32,
+      "last30DaysTokens": 4321000,
+      "currencyCode": "USD",
+      "updatedAt": "'"$iso_now"'",
+      "daily": [
+        { "date": "'"$day1"'", "totalCost": 1.23, "totalTokens": 123000, "modelBreakdowns": [ { "name": "gpt-native-mock", "costUSD": 1.23, "totalTokens": 123000 } ] },
+        { "date": "'"$day0"'", "totalCost": 3.21, "totalTokens": 333000, "modelBreakdowns": [ { "name": "gpt-native-mock", "costUSD": 3.21, "totalTokens": 333000 } ] }
+      ]
+    }
+  ]'
+elif [[ "$cmd" == "--version" || "$cmd" == "version" ]]; then
+  echo "codexbar-plasmoid 0.0.0-mock"
+else
+  echo "[]"
+fi
+MOCK
+
+chmod +x "$native_mock_bin"
+
 if [[ "$print_bin" -eq 1 ]]; then
   printf '%s\n' "$CODEXBAR_MOCK_DIR"
 else
-  echo "Mock CLI installed: $mock_bin"
-  echo "Use: PATH=$CODEXBAR_MOCK_DIR:\$PATH <command>"
+  echo "Mock CLIs installed: $mock_bin, $native_mock_bin"
+  echo "Use: PATH=$CODEXBAR_MOCK_DIR:\$PATH CODEXBAR_NATIVE_CLI=$native_mock_bin <command>"
 fi

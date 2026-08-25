@@ -142,7 +142,7 @@ if [[ "$use_mock" -eq 1 ]] && command -v node >/dev/null 2>&1; then
   helper="plasmoid/contents/code/codexbar-plasmoid-helper.mjs"
   if [[ -x "$helper" || -f "$helper" ]]; then
     set +e
-    out="$(PATH="$mock_bin_dir:$PATH" node "$helper" --provider all --timeout 5 2>/tmp/agent-check-helper.err)"
+    out="$(CODEXBAR_NATIVE_CLI="$mock_bin_dir/codexbar-plasmoid" PATH="$mock_bin_dir:$PATH" node "$helper" --provider all --timeout 5 2>/tmp/agent-check-helper.err)"
     rc=$?
     set -e
     if [[ $rc -ne 0 ]]; then
@@ -156,8 +156,11 @@ if [[ "$use_mock" -eq 1 ]] && command -v node >/dev/null 2>&1; then
               if(!j || j.ok!==true) process.exit(2);
               if(!Array.isArray(j.entries) || j.entries.length<1) process.exit(3);
               const codexEntries=j.entries.filter(e=>e.provider==="codex" && !e.error);
+              const claudeEntries=j.entries.filter(e=>e.provider==="claude" && !e.error);
               if(codexEntries.length<2) process.exit(5);
               if(codexEntries.filter(e=>e.tokenUsage).length!==1) process.exit(6);
+              if(codexEntries.find(e=>e.tokenUsage)?.tokenUsage.sessionCostUSD!==3.21) process.exit(7);
+              if(claudeEntries.filter(e=>e.tokenUsage?.sessionCostUSD===0.8).length!==1) process.exit(8);
               console.log(j.entries.map(e=>e.provider).join(","));
             } catch { process.exit(4); }
           });

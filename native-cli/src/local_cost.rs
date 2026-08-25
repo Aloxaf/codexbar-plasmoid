@@ -1,6 +1,7 @@
 //! Token + API cost snapshots for native providers.
 //!
 //! Sources:
+//! - Codex: local rollout JSONL with immutable completed-day aggregates
 //! - OpenCode / OpenCode Go: SQLite under `~/.local/share/opencode/`
 //! - Cursor: dashboard usage events (`get-filtered-usage-events`) via session cookie
 //! - Grok: local session `updates.jsonl` turn_completed usage (`costUsdTicks` when
@@ -74,7 +75,7 @@ struct CostRow {
 pub fn supports_cost(provider: &str) -> bool {
     matches!(
         provider,
-        "opencode" | "opencodego" | "cursor" | "grok" | "all"
+        "codex" | "opencode" | "opencodego" | "cursor" | "grok" | "all"
     )
 }
 
@@ -82,6 +83,9 @@ pub fn fetch_costs(provider: &str, home: &Path, http: &HttpClient) -> Result<Vec
     match provider {
         "all" => {
             let mut out = Vec::new();
+            if let Ok(snapshot) = crate::codex_cost::fetch_codex_cost(home) {
+                out.push(snapshot);
+            }
             if let Ok(snapshot) = fetch_opencode_cost("opencode", home, CostScope::All) {
                 out.push(snapshot);
             }
@@ -96,6 +100,7 @@ pub fn fetch_costs(provider: &str, home: &Path, http: &HttpClient) -> Result<Vec
             }
             Ok(out)
         }
+        "codex" => Ok(vec![crate::codex_cost::fetch_codex_cost(home)?]),
         "opencode" => Ok(vec![fetch_opencode_cost("opencode", home, CostScope::All)?]),
         "opencodego" => Ok(vec![fetch_opencode_cost(
             "opencodego",
@@ -105,7 +110,7 @@ pub fn fetch_costs(provider: &str, home: &Path, http: &HttpClient) -> Result<Vec
         "cursor" => Ok(vec![fetch_cursor_cost(http)?]),
         "grok" => Ok(vec![fetch_grok_cost(home)?]),
         other => Err(anyhow!(
-            "Native cost is supported for opencode, opencodego, cursor, and grok (got {other})."
+            "Native cost is supported for codex, opencode, opencodego, cursor, and grok (got {other})."
         )),
     }
 }
