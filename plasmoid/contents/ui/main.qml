@@ -138,6 +138,7 @@ PlasmoidItem {
                 "--account", quote(plasmoid.configuration.account || ""),
                 "--accountIndex", quote(plasmoid.configuration.accountIndex || 0),
                 "--allAccounts", quote(plasmoid.configuration.allAccounts ? "true" : "false"),
+                "--default-codex-account", quote(root.defaultCodexAccount),
                 "--status", quote(plasmoid.configuration.includeStatus ? "true" : "false"),
                 "--cost", quote(plasmoid.configuration.includeCost ? "true" : "false"),
                 "--credits", quote(plasmoid.configuration.showCredits ? "true" : "false"),

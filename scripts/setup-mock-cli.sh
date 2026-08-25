@@ -44,6 +44,7 @@ done
 iso_now="$(date -u +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo "2026-07-26T12:00:00Z")"
 day0="$(date -u +"%Y-%m-%d" 2>/dev/null || echo "2026-07-26")"
 day1="$(date -u -d 'yesterday' +"%Y-%m-%d" 2>/dev/null || echo "2026-07-25")"
+codex_second_weekly_percent="${CODEXBAR_MOCK_CODEX_SECOND_WEEKLY_PERCENT:-70}"
 
 # Shape matches real CLI: top-level provider + nested usage / cost fields.
 usage_json='[
@@ -85,7 +86,7 @@ usage_json='[
       "loginMethod": "plus",
       "updatedAt": "'"$iso_now"'",
       "primary": { "usedPercent": 12, "remainingPercent": 88, "resetsAt": "'"$iso_now"'" },
-      "secondary": { "usedPercent": 30, "remainingPercent": 70, "resetsAt": "'"$iso_now"'" }
+      "secondary": { "usedPercent": 30, "remainingPercent": '"$codex_second_weekly_percent"', "resetsAt": "'"$iso_now"'" }
     },
     "status": { "indicator": "none", "description": "Operational" }
   },

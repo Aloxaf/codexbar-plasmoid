@@ -107,6 +107,18 @@ else
   skp "node not installed"
 fi
 
+# --- focused node tests ---
+section "node tests"
+if command -v node >/dev/null 2>&1; then
+  if node --test tests/*.test.mjs >/tmp/agent-check-node-tests.out 2>&1; then
+    ok "node tests"
+  else
+    bad "node tests ($(tail -c 500 /tmp/agent-check-node-tests.out | tr '\n' ' '))"
+  fi
+else
+  skp "node not installed"
+fi
+
 # --- package metadata ---
 section "package metadata"
 if [[ -f plasmoid/metadata.json ]]; then
@@ -141,10 +153,27 @@ if [[ "$use_mock" -eq 1 ]] && command -v node >/dev/null 2>&1; then
   "$repo_root/scripts/setup-mock-cli.sh" >/tmp/agent-check-mock-setup.out
   helper="plasmoid/contents/code/codexbar-plasmoid-helper.mjs"
   if [[ -x "$helper" || -f "$helper" ]]; then
+    history_state_root="$(mktemp -d "${TMPDIR:-/tmp}/codexbar-agent-check-state.XXXXXX")"
     set +e
-    out="$(CODEXBAR_NATIVE_CLI="$mock_bin_dir/codexbar-plasmoid" PATH="$mock_bin_dir:$PATH" node "$helper" --provider all --timeout 5 2>/tmp/agent-check-helper.err)"
+    CODEXBAR_MOCK_CODEX_SECOND_WEEKLY_PERCENT=70 \
+      CODEXBAR_NATIVE_CLI="$mock_bin_dir/codexbar-plasmoid" \
+      XDG_STATE_HOME="$history_state_root" \
+      PATH="$mock_bin_dir:$PATH" \
+      node "$helper" --provider all --timeout 5 \
+        --default-codex-account mock-codex-second@example.com \
+        --anonymize-emails false \
+        >/tmp/agent-check-helper-baseline.out 2>/tmp/agent-check-helper.err
+    out="$(CODEXBAR_MOCK_CODEX_SECOND_WEEKLY_PERCENT=65 \
+      CODEXBAR_NATIVE_CLI="$mock_bin_dir/codexbar-plasmoid" \
+      XDG_STATE_HOME="$history_state_root" \
+      PATH="$mock_bin_dir:$PATH" \
+      node "$helper" --provider all --timeout 5 \
+        --default-codex-account mock-codex-second@example.com \
+        --anonymize-emails false \
+        2>/tmp/agent-check-helper.err)"
     rc=$?
     set -e
+    rm -rf -- "$history_state_root"
     if [[ $rc -ne 0 ]]; then
       bad "helper exit $rc: $(tr '\n' ' ' </tmp/agent-check-helper.err | head -c 200)"
     else
@@ -159,7 +188,11 @@ if [[ "$use_mock" -eq 1 ]] && command -v node >/dev/null 2>&1; then
               const claudeEntries=j.entries.filter(e=>e.provider==="claude" && !e.error);
               if(codexEntries.length<2) process.exit(5);
               if(codexEntries.filter(e=>e.tokenUsage).length!==1) process.exit(6);
-              if(codexEntries.find(e=>e.tokenUsage)?.tokenUsage.sessionCostUSD!==3.21) process.exit(7);
+              const valued=codexEntries.find(e=>e.subscriptionValue);
+              if(!valued || valued.account!=="mock-codex-second@example.com") process.exit(7);
+              if(valued.tokenUsage?.sessionCostUSD!==3.21) process.exit(9);
+              if(valued.subscriptionValue.usedPercentPoints!==5) process.exit(10);
+              if(Math.abs(valued.subscriptionValue.estimatedFullQuotaValueUSD-64.2)>1e-9) process.exit(11);
               if(claudeEntries.filter(e=>e.tokenUsage?.sessionCostUSD===0.8).length!==1) process.exit(8);
               console.log(j.entries.map(e=>e.provider).join(","));
             } catch { process.exit(4); }

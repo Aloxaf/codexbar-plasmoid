@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { recordCodexSubscriptionValue } from "./codex-subscription-value.mjs";
 
 const args = parseArgs(process.argv.slice(2));
 // KDE's plasmoid process inherits the user's session env from systemd --user
@@ -135,6 +136,7 @@ const includeCost = args.cost !== "false";
 const includeStatus = args.status !== "false";
 const showCredits = args.credits !== "false";
 const anonymizeEmails = args.anonymizeEmails !== "false" && args["anonymize-emails"] !== "false";
+const defaultCodexAccount = clean(args.defaultCodexAccount || args["default-codex-account"]);
 const kdeProviderConfig = loadKdeProviderConfig();
 
 const nativeProviders = new Set(["antigravity", "cursor", "devin", "grok", "opencode", "opencodego"]);
@@ -770,6 +772,8 @@ function runJSON(command, commandArgs, providerId = "", apiKey = "", account = "
 }
 
 function normalizeSnapshot(usagePayload, costPayload) {
+  const usageItems = asArray(usagePayload);
+  const mainCodexItem = selectMainCodexItem(usageItems);
   const costByProvider = new Map();
   for (const item of asArray(costPayload)) {
     if (!item || typeof item.provider !== "string" || item.error) {
@@ -784,11 +788,16 @@ function normalizeSnapshot(usagePayload, costPayload) {
   const costEnabled = costEnabledProviders();
   const costAssignedProviders = new Set();
 
-  const entries = asArray(usagePayload).map((item) => {
+  const entries = usageItems.map((item) => {
     const providerId = item.provider || "unknown";
+    const normalizedProviderId = normalizeProviderId(providerId);
+    const canReceiveCost = normalizedProviderId !== "codex"
+      || !mainCodexItem
+      || item === mainCodexItem;
     let cost = null;
     if (!item.error
-        && costEnabled.has(normalizeProviderId(providerId))
+        && canReceiveCost
+        && costEnabled.has(normalizedProviderId)
         && !costAssignedProviders.has(providerId)) {
       cost = costByProvider.get(providerId) || null;
       if (cost) {
@@ -797,7 +806,24 @@ function normalizeSnapshot(usagePayload, costPayload) {
         costAssignedProviders.add(providerId);
       }
     }
-    return normalizeProvider(item, cost);
+    const entry = normalizeProvider(item, cost);
+    if (item === mainCodexItem) {
+      entry.subscriptionValue = null;
+      const weeklyRow = entry.rows.find((row) => row.id === "secondary");
+      const accountIdentity = rawAccountIdentity(item);
+      if (weeklyRow && accountIdentity) {
+        try {
+          entry.subscriptionValue = recordCodexSubscriptionValue({
+            accountIdentity,
+            weeklyRow,
+            tokenUsage: entry.tokenUsage,
+          });
+        } catch {
+          // Usage remains useful when the external state directory is unavailable.
+        }
+      }
+    }
+    return entry;
   });
 
   // For each provider, keep only working accounts. If every account failed,
@@ -861,6 +887,35 @@ function normalizeSnapshot(usagePayload, costPayload) {
     entries: filteredEntries,
     costError: null,
   };
+}
+
+function selectMainCodexItem(items) {
+  const codexItems = items.filter((item) => (
+    item
+    && !item.error
+    && normalizeProviderId(item.provider) === "codex"
+  ));
+  if (codexItems.length === 0) {
+    return null;
+  }
+  if (!defaultCodexAccount) {
+    return codexItems[0];
+  }
+
+  const preferred = defaultCodexAccount.toLowerCase();
+  return codexItems.find((item) => {
+    const rawAccount = rawAccountIdentity(item);
+    return rawAccount.toLowerCase() === preferred
+      || String(anonymizeIdentity(rawAccount) || "").toLowerCase() === preferred;
+  }) || codexItems[0];
+}
+
+function rawAccountIdentity(item) {
+  return clean(
+    item?.account
+    || item?.usage?.accountEmail
+    || item?.usage?.identity?.accountEmail,
+  );
 }
 
 function costEnabledProviders() {

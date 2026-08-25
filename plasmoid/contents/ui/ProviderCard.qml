@@ -286,6 +286,7 @@ PlasmaComponents3.Frame {
             MetricLine {
                 Layout.fillWidth: true
                 visible: card.entry && card.entry.tokenUsage
+                titleWidth: Kirigami.Units.gridUnit * 3.5
                 title: card.entry && card.entry.tokenUsage ? card.entry.tokenUsage.sessionLabel : i18n("Today")
                 value: costAndTokens("session")
             }
@@ -293,8 +294,25 @@ PlasmaComponents3.Frame {
             MetricLine {
                 Layout.fillWidth: true
                 visible: card.entry && card.entry.tokenUsage
+                titleWidth: Kirigami.Units.gridUnit * 3.5
                 title: card.entry && card.entry.tokenUsage ? card.entry.tokenUsage.last30DaysLabel : i18n("30d")
                 value: costAndTokens("last30")
+            }
+
+            MetricLine {
+                Layout.fillWidth: true
+                visible: card.entry && card.entry.subscriptionValue
+                titleWidth: Kirigami.Units.gridUnit * 3.5
+                title: i18n("Used")
+                value: card.subscriptionPercentText()
+            }
+
+            MetricLine {
+                Layout.fillWidth: true
+                visible: card.entry && card.entry.subscriptionValue
+                titleWidth: Kirigami.Units.gridUnit * 3.5
+                title: i18n("Value")
+                value: card.subscriptionValueText()
             }
         }
 
@@ -399,18 +417,15 @@ PlasmaComponents3.Frame {
             return "";
         }
         if (tokens >= 1_000_000_000) {
-            return Number(tokens / 1_000_000_000).toLocaleString(Qt.locale(), "f", tokens >= 10_000_000_000 ? 1 : 2)
-                + "B " + i18n("tokens");
+            return Number(tokens / 1_000_000_000).toLocaleString(Qt.locale(), "f", tokens >= 10_000_000_000 ? 1 : 2) + "B";
         }
         if (tokens >= 1_000_000) {
-            return Number(tokens / 1_000_000).toLocaleString(Qt.locale(), "f", tokens >= 10_000_000 ? 1 : 2)
-                + "M " + i18n("tokens");
+            return Number(tokens / 1_000_000).toLocaleString(Qt.locale(), "f", tokens >= 10_000_000 ? 1 : 2) + "M";
         }
         if (tokens >= 1_000) {
-            return Number(tokens / 1_000).toLocaleString(Qt.locale(), "f", tokens >= 10_000 ? 0 : 1)
-                + "K " + i18n("tokens");
+            return Number(tokens / 1_000).toLocaleString(Qt.locale(), "f", tokens >= 10_000 ? 0 : 1) + "K";
         }
-        return Math.round(tokens).toLocaleString(Qt.locale(), "f", 0) + " " + i18n("tokens");
+        return Math.round(tokens).toLocaleString(Qt.locale(), "f", 0);
     }
 
     function hasUsageRows() {
@@ -467,6 +482,26 @@ PlasmaComponents3.Frame {
         const tokens = kind === "session" ? token.sessionTokens : token.last30DaysTokens;
         const tokenPart = tokenText(tokens);
         return money(cost, token.currencyCode) + (tokenPart.length > 0 ? " · " + tokenPart : "");
+    }
+
+    function subscriptionPercentText() {
+        const value = Number(entry && entry.subscriptionValue
+            ? entry.subscriptionValue.usedPercentPoints
+            : NaN);
+        if (!Number.isFinite(value)) {
+            return "—";
+        }
+        const digits = Math.abs(value - Math.round(value)) < 0.05 ? 0 : 1;
+        return Number(value).toLocaleString(Qt.locale(), "f", digits) + "%";
+    }
+
+    function subscriptionValueText() {
+        const summary = entry ? entry.subscriptionValue : null;
+        if (!summary || summary.estimatedFullQuotaValueUSD === null
+            || summary.estimatedFullQuotaValueUSD === undefined) {
+            return "—";
+        }
+        return money(summary.estimatedFullQuotaValueUSD, summary.currencyCode);
     }
 
     function showLimitResetCredits() {
