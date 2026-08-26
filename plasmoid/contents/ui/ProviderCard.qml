@@ -301,7 +301,7 @@ PlasmaComponents3.Frame {
 
             MetricLine {
                 Layout.fillWidth: true
-                visible: card.entry && card.entry.subscriptionValue
+                visible: !!(card.entry && card.entry.subscriptionValue)
                 titleWidth: Kirigami.Units.gridUnit * 3.5
                 title: i18n("Used")
                 value: card.subscriptionPercentText()
@@ -309,7 +309,7 @@ PlasmaComponents3.Frame {
 
             MetricLine {
                 Layout.fillWidth: true
-                visible: card.entry && card.entry.subscriptionValue
+                visible: !!(card.entry && card.entry.subscriptionValue)
                 titleWidth: Kirigami.Units.gridUnit * 3.5
                 title: i18n("Value")
                 value: card.subscriptionValueText()
