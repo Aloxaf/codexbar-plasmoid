@@ -3,11 +3,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const RECORD_VERSION = 1;
+const RECORD_VERSION = 2;
+const LEGACY_RECORD_VERSION = 1;
 
 /**
- * Record the main Codex account's first and latest Weekly percentage for the
- * local calendar day, then return the value summary consumed by QML.
+ * Record the main Codex account's decreasing Weekly percentage segments for
+ * the local calendar day, then return the value summary consumed by QML.
  */
 export function recordCodexSubscriptionValue({
   accountIdentity,
@@ -30,10 +31,8 @@ export function recordCodexSubscriptionValue({
   const dayKey = formatLocalDayKey(recordedAt);
   const filePath = historyPath(stateHome, account, dayKey);
   const existing = readExistingRecord(filePath, dayKey);
-  const first = existing?.first || {
-    recordedAt: recordedAt.toISOString(),
-    percentLeft,
-  };
+  const segments = existing?.segments || [];
+  appendPercentage(segments, percentLeft);
   const record = {
     version: RECORD_VERSION,
     provider: "codex",
@@ -42,15 +41,16 @@ export function recordCodexSubscriptionValue({
       id: String(weeklyRow.id || "secondary"),
       title: String(weeklyRow.title || "Weekly"),
     },
-    first,
-    last: {
-      recordedAt: recordedAt.toISOString(),
-      percentLeft,
-    },
+    segments,
   };
   atomicWriteJson(filePath, record);
 
-  const usedPercentPoints = Number(first.percentLeft) - percentLeft;
+  const firstSegment = segments[0];
+  const lastSegment = segments[segments.length - 1];
+  const usedPercentPoints = segments.reduce(
+    (total, segment) => total + segment.startPercentLeft - segment.endPercentLeft,
+    0,
+  );
   const apiValueUSD = numberOrNull(tokenUsage?.sessionCostUSD);
   const estimatedFullQuotaValueUSD = usedPercentPoints > 0 && apiValueUSD !== null
     ? apiValueUSD / usedPercentPoints * 100
@@ -60,8 +60,8 @@ export function recordCodexSubscriptionValue({
     dayKey,
     windowId: record.window.id,
     windowTitle: record.window.title,
-    firstPercentLeft: Number(first.percentLeft),
-    lastPercentLeft: percentLeft,
+    firstPercentLeft: firstSegment.startPercentLeft,
+    lastPercentLeft: lastSegment.endPercentLeft,
     usedPercentPoints,
     apiValueUSD,
     estimatedFullQuotaValueUSD,
@@ -91,14 +91,49 @@ function readExistingRecord(filePath, dayKey) {
     return null;
   }
   const record = JSON.parse(fs.readFileSync(filePath, "utf8"));
+  if (record?.dayKey !== dayKey) {
+    throw new Error(`Invalid Codex usage history record: ${filePath}`);
+  }
+
+  if (record.version === LEGACY_RECORD_VERSION) {
+    const firstPercentLeft = numberOrNull(record.first?.percentLeft);
+    const lastPercentLeft = numberOrNull(record.last?.percentLeft);
+    if (firstPercentLeft === null || lastPercentLeft === null) {
+      throw new Error(`Invalid Codex usage history record: ${filePath}`);
+    }
+    const segments = [];
+    appendPercentage(segments, firstPercentLeft);
+    appendPercentage(segments, lastPercentLeft);
+    return { segments };
+  }
+
   if (
-    record?.version !== RECORD_VERSION
-    || record?.dayKey !== dayKey
-    || numberOrNull(record?.first?.percentLeft) === null
+    record.version !== RECORD_VERSION
+    || !Array.isArray(record.segments)
+    || record.segments.length === 0
+    || record.segments.some((segment) => {
+      const start = numberOrNull(segment?.startPercentLeft);
+      const end = numberOrNull(segment?.endPercentLeft);
+      return start === null || end === null || start < end;
+    })
   ) {
     throw new Error(`Invalid Codex usage history record: ${filePath}`);
   }
-  return record;
+  return {
+    segments: record.segments.map((segment) => ({
+      startPercentLeft: Number(segment.startPercentLeft),
+      endPercentLeft: Number(segment.endPercentLeft),
+    })),
+  };
+}
+
+function appendPercentage(segments, percentLeft) {
+  const current = segments[segments.length - 1];
+  if (!current || percentLeft > current.endPercentLeft) {
+    segments.push({ startPercentLeft: percentLeft, endPercentLeft: percentLeft });
+    return;
+  }
+  current.endPercentLeft = percentLeft;
 }
 
 function atomicWriteJson(filePath, value) {
