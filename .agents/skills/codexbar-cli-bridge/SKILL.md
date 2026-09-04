@@ -167,6 +167,10 @@ When changing visible data fields, also run virtual Plasma with the mock on `PAT
 (`./scripts/run-virtual-plasma.sh --timeout 20`) and confirm the app log has no QML
 errors. Use host computer-use only if interactive a11y is required.
 
+For visual inspection of the normalized mock data in the full dashboard, run
+`./scripts/capture-dashboard-preview.sh` and inspect the unique
+`Dashboard preview:` path printed by the command.
+
 ## References
 
 Read `references/mock-data.md` when building or refreshing the mock CLI used for runtime verification.

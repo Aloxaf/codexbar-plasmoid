@@ -84,6 +84,22 @@ kpackagetool6 --type Plasma/Applet --install plasmoid --packageroot /tmp/codexba
 #   /tmp/codexbar-virtual-latest/session.log
 ```
 
+For visual review of the populated full dashboard, use the deterministic mock
+capture instead of opening a host window:
+
+```sh
+./scripts/capture-dashboard-preview.sh
+# Inspect the unique `Dashboard preview:` path printed by the command.
+```
+
+This installs the source package only into a temporary XDG root, runs
+`plasmoidviewer -f planar` in virtual KWin, captures one stable frame, scans the
+QML log, and cleans up the virtual session and temporary package. The Planar
+viewer directly selects `fullRepresentation`, so no compact-view click is
+required. Each run creates a uniquely named PNG; use that path for image review
+instead of the reusable `dashboard-latest.png` symlink so image caches cannot
+serve an older capture.
+
 Longer interactive virtual session:
 
 ```sh
@@ -119,6 +135,7 @@ Use skill **computer-use-linux** (no screenshots unless asked). Expand compact â
 | Command | Notes |
 |---------|--------|
 | `./scripts/run-virtual-plasma.sh` | Isolated `dbus-run-session` + `kwin_wayland --virtual`. **No host window.** Best default for agents. |
+| `./scripts/capture-dashboard-preview.sh` | Deterministic mock dashboard screenshot in virtual KWin. **No host window or user install.** |
 | `./scripts/run-nested-viewer.sh` | Nested windowed KWin â€” one host window. |
 | `./scripts/run-config-smoke.sh` | Loads Providers settings in virtual KWin and checks account discovery; no host window. |
 | `./scripts/run-windowed.sh --allow-host-window` | Explicitly approved human-only host preview. |

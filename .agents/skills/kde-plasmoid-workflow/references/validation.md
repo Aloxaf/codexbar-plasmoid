@@ -39,6 +39,20 @@ org.slopfire.codexbar-plasmoid
 cat /tmp/codexbar-virtual-latest/app.log   # no QML errors
 ```
 
+For visual changes, render the populated full dashboard with deterministic mock
+data and inspect the generated image:
+
+```sh
+./scripts/capture-dashboard-preview.sh
+# Inspect the unique `Dashboard preview:` path printed by the command.
+```
+
+The command uses a temporary XDG package root and virtual Planar viewer. It must
+show the dashboard content rather than a loading spinner: provider controls,
+provider cards, usage rows, credits/costs, history, and the updated timestamp.
+Do not use the reusable `dashboard-latest.png` symlink for image review because
+the viewer may cache an earlier file with the same path.
+
 Form factors (after `./scripts/install-plasmoid.sh`):
 
 ```sh

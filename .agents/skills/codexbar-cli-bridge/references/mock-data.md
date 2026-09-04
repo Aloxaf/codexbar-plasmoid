@@ -30,3 +30,11 @@ Expected output shape:
 ```text
 codex:2:cost, claude:3:cost
 ```
+
+To render this data in the full dashboard without installing the plasmoid or
+opening a host window:
+
+```sh
+./scripts/capture-dashboard-preview.sh
+# Inspect the unique `Dashboard preview:` path printed by the command.
+```

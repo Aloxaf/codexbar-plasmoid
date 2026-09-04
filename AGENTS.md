@@ -27,11 +27,18 @@ Install as part of the check:
 |--------|--------|
 | `./scripts/agent-check.sh` | Restarting `plasmashell` |
 | `./scripts/run-virtual-plasma.sh` | Scattering host `plasmawindowed` windows |
-| Logs under `/tmp/codexbar-virtual-latest/` | Screenshots unless the user asks |
+| Virtual screenshots under `/tmp/codexbar-visual-latest/` | Capturing the host desktop |
 
 Never open host-visible `plasmawindowed` / computer-use during agent work unless
 the user explicitly approves a host window in the current turn. The wrapper
 enforces this with `--allow-host-window`.
+
+After visible QML changes, run `./scripts/capture-dashboard-preview.sh` and
+inspect the unique `Dashboard preview:` path printed by the command with the
+image viewer. Do not inspect the reusable `dashboard-latest.png` symlink because
+image caches can show a previous capture. The command uses mock data and a
+temporary package root; it does not write to user/system Plasma package
+directories or open a host window.
 
 ## One-liners
 
@@ -42,6 +49,9 @@ enforces this with `--allow-host-window`.
 # Virtual plasmoid only (package path, no install required)
 ./scripts/run-virtual-plasma.sh --timeout 20
 cat /tmp/codexbar-virtual-latest/app.log
+
+# Deterministic full dashboard screenshot (mock data, no host window/user install)
+./scripts/capture-dashboard-preview.sh
 
 # Form factors (plugin must be installed)
 ./scripts/install-plasmoid.sh
