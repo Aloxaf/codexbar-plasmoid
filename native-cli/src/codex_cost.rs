@@ -891,12 +891,13 @@ fn bucket_cost(bucket: &TokenBucket) -> f64 {
     let Some(price) = price_for(&bucket.billing_model) else {
         return 0.0;
     };
-    let long_input = if bucket.context == ContextTier::Long {
+    // 历史缓存可能保留旧定价下的长上下文标记，倍率以当前模型规则为准。
+    let long_input = if price.long_context && bucket.context == ContextTier::Long {
         2.0
     } else {
         1.0
     };
-    let long_output = if bucket.context == ContextTier::Long {
+    let long_output = if price.long_context && bucket.context == ContextTier::Long {
         1.5
     } else {
         1.0
@@ -918,11 +919,14 @@ fn bucket_cost(bucket: &TokenBucket) -> f64 {
 
 fn price_for(model: &str) -> Option<ModelPrice> {
     let price = match model {
+        // Codex 订阅计费：Astra 无长上下文加价，Fast 为 2.5 倍。
+        // https://help.openai.com/en/articles/20001415-chatgpt-rate-card-enterprise-token-based-pricing
+        "gpt-6-astra" => (10.0, 1.0, 50.0, 2.5, false),
         "gpt-5" => (1.25, 0.125, 10.0, 1.0, false),
         "gpt-5.3-codex-spark" => (1.75, 0.175, 14.0, 1.0, false),
-        "gpt-5.6-sol" => (4.0, 0.4, 20.0, 2.0, true),
-        "gpt-5.6-terra" => (2.0, 0.2, 12.0, 2.0, true),
-        "gpt-5.6-luna" => (0.2, 0.02, 1.2, 2.0, true),
+        "gpt-5.6-sol" => (4.0, 0.4, 20.0, 2.5, true),
+        "gpt-5.6-terra" => (2.0, 0.2, 12.0, 2.5, true),
+        "gpt-5.6-luna" => (0.2, 0.02, 1.2, 2.5, true),
         "gpt-5.5" => (5.0, 0.5, 30.0, 2.5, true),
         "gpt-5.4" => (2.5, 0.25, 15.0, 2.0, true),
         "gpt-5.4-mini" => (0.75, 0.075, 4.5, 1.0, false),
@@ -1052,19 +1056,72 @@ mod tests {
             reasoning_output_tokens: 2_000,
             total_tokens: 310_000,
         };
-        let standard = TokenBucket {
-            display_model: "gpt-5.6-terra".to_string(),
-            billing_model: "gpt-5.6-terra".to_string(),
-            speed: SpeedTier::Standard,
-            context: ContextTier::Long,
-            usage,
-        };
-        let fast = TokenBucket {
-            speed: SpeedTier::Fast,
-            ..standard.clone()
-        };
-        assert!((bucket_cost(&standard) - 1.02).abs() < 1e-9);
-        assert!((bucket_cost(&fast) - 2.04).abs() < 1e-9);
+        // 长上下文倍率与各模型的 Codex Fast 倍率叠加。
+        for (model, standard_cost, fast_cost) in [
+            ("gpt-5.6-sol", 1.98, 4.95),
+            ("gpt-5.6-terra", 1.02, 2.55),
+            ("gpt-5.6-luna", 0.102, 0.255),
+            ("gpt-5.5", 2.55, 6.375),
+            ("gpt-5.4", 1.275, 2.55),
+        ] {
+            let standard = TokenBucket {
+                display_model: model.to_string(),
+                billing_model: model.to_string(),
+                speed: SpeedTier::Standard,
+                context: ContextTier::Long,
+                usage,
+            };
+            let fast = TokenBucket {
+                speed: SpeedTier::Fast,
+                ..standard.clone()
+            };
+            assert!((bucket_cost(&standard) - standard_cost).abs() < 1e-9, "{model}");
+            assert!((bucket_cost(&fast) - fast_cost).abs() < 1e-9, "{model}");
+        }
+    }
+
+    #[test]
+    fn astra_rollout_cost_uses_codex_rates_without_long_context_surcharge() {
+        // 从日志到每日统计，验证跨过 272K 后不加价且 Fast 按 2.5 倍计费。
+        for (input, tier, expected) in [
+            (272_000, "default", 2.32),
+            (272_000, "priority", 5.8),
+            (300_000, "default", 2.6),
+            (300_000, "priority", 6.5),
+        ] {
+            let temp = TempDir::new().unwrap();
+            let usage = TokenUsage {
+                input_tokens: input,
+                cached_input_tokens: 100_000,
+                output_tokens: 10_000,
+                reasoning_output_tokens: 2_000,
+                total_tokens: input + 10_000,
+            };
+            let path = write_rollout(
+                temp.path(),
+                "rollout-2026-09-05T10-00-00-astra.jsonl",
+                &[
+                    serde_json::json!({"timestamp":"2026-09-05T10:00:00Z","type":"turn_context","payload":{"model":"gpt-6-astra"}}),
+                    serde_json::json!({"timestamp":"2026-09-05T10:00:00Z","type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"service_tier":tier}}}),
+                    token_line("2026-09-05T10:00:01Z", usage, usage),
+                ],
+            );
+            let day = NaiveDate::from_ymd_opt(2026, 9, 5).unwrap();
+            let days = aggregate_events(
+                deduplicated_events(vec![parse_session(&path).unwrap()]),
+                &[day],
+            );
+            let point = day_cost_point("2026-09-05", days.get("2026-09-05").unwrap());
+            assert_eq!(point.total_tokens, (input + 10_000) as i64);
+            assert_eq!(point.model_breakdowns[0].model_name, "gpt-6-astra");
+            assert!((point.total_cost - expected).abs() < 1e-9, "{input} {tier}");
+
+            // 已冻结的历史桶即使标记为 Long，也应按更新后的 Codex 规则计价。
+            let mut cached_day = days.get("2026-09-05").unwrap().clone();
+            cached_day.buckets[0].context = ContextTier::Long;
+            let cached_point = day_cost_point("2026-09-05", &cached_day);
+            assert!((cached_point.total_cost - expected).abs() < 1e-9);
+        }
     }
 
     #[test]
