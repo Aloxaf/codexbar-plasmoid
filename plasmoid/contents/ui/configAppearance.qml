@@ -10,8 +10,6 @@ Kirigami.ScrollablePage {
     property alias cfg_includeCost: includeCost.checked
     property alias cfg_showCredits: showCredits.checked
     property alias cfg_showHistory: showHistory.checked
-    property alias cfg_showTopBar: showTopBar.checked
-    property alias cfg_showScrollbar: showScrollbar.checked
     property alias cfg_anonymizeEmail: anonymizeEmail.checked
 
     // Preserve runtime keys when Apply rewrites the General group.
@@ -54,16 +52,6 @@ Kirigami.ScrollablePage {
             QtControls.CheckBox {
                 id: showHistory
                 text: i18n("History chart")
-            }
-
-            QtControls.CheckBox {
-                id: showTopBar
-                text: i18n("Top bar (title, refresh, configure)")
-            }
-
-            QtControls.CheckBox {
-                id: showScrollbar
-                text: i18n("List scrollbar")
             }
 
             QtControls.CheckBox {

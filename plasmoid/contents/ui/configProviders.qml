@@ -14,7 +14,6 @@ Kirigami.ScrollablePage {
     property string cfg_providerConfigs: ""
     property string cfg_cliPath: "codexbar"
     property int cfg_requestTimeoutSeconds: 45
-    property alias cfg_allowMultiProviderSelection: allowMultiProviderSelection.checked
     property alias cfg_providerSwitcherStyle: providerSwitcherStyle.currentValue
     // Hidden: keep switcher selection across Configure → Apply. Without cfg_
     // bindings, Plasma rewrites the General group and drops these keys.
@@ -116,28 +115,20 @@ Kirigami.ScrollablePage {
         width: page.availableWidth
         spacing: Kirigami.Units.smallSpacing
 
-            QtControls.CheckBox {
-                id: allowMultiProviderSelection
-                Layout.fillWidth: true
-                text: i18n("Allow selecting multiple providers in the widget")
-            }
-
-
             QtControls.ComboBox {
                 id: providerSwitcherStyle
                 Layout.fillWidth: true
                 textRole: "text"
                 valueRole: "value"
                 model: [
-                    { text: i18n("Tabs (compact pills)"), value: "tabs" },
-                    { text: i18n("Cards (usage bar + account)"), value: "chips" },
+                    { text: i18n("Icon tabs"), value: "tabs" },
                     { text: i18n("None (hide switcher)"), value: "none" }
                 ]
             }
 
             QtControls.Label {
                 Layout.fillWidth: true
-                text: i18n("Provider switcher above the cards. None hides it completely (selection still works from the tray / multi-select if enabled).")
+                text: i18n("Provider switcher above the details. None hides it completely; selection still works from the tray.")
                 color: Kirigami.Theme.disabledTextColor
                 wrapMode: Text.Wrap
             }

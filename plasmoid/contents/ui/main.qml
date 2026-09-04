@@ -16,15 +16,12 @@ PlasmoidItem {
     property var cliUpdateInfo: ({ ok: true, installedVersion: "", latestVersion: "", needsUpdate: false, updated: false, error: "" })
     property bool loading: false
     property string lastError: ""
-    // An empty selection means "show every provider". Keep this as an array
-    // rather than a single id so provider chips can be combined as filters.
-    // Restored from plasmoid.configuration.selectedEntryIds on startup.
+    // Stored as a one-item array for the existing KConfig and side-file format.
     property var selectedEntryIds: []
     // False until Component.onCompleted finishes hydrating selection from
-    // config. Prevents teardown/init from persisting an empty [] over a
-    // previously saved multi-select (the main Plasma-restart amnesia bug).
+    // config. Prevents teardown/init from persisting an empty [] over the
+    // previously saved selection.
     property bool selectionHydrated: false
-    property bool multiProviderSelectionEnabled: plasmoid.configuration.allowMultiProviderSelection === true
     property string activeCommand: ""
     property string previousCommand: ""
     property string activeSiteLaunchCommand: ""
@@ -35,14 +32,15 @@ PlasmoidItem {
     readonly property string defaultCodexAccount: String(plasmoid.configuration.defaultCodexAccount || "")
     readonly property var entries: prioritizeDefaultCodexAccount(snapshot.entries || [])
     readonly property int codexAccountCount: countCodexAccounts(entries)
-    readonly property var effectiveSelectedEntryIds: multiProviderSelectionEnabled
-        ? selectedEntryIds
-        : selectedEntryIds.slice(0, 1)
+    readonly property var effectiveSelectedEntryIds: selectedEntryIds.slice(0, 1)
     // Soft-match selection tokens so a restored id like "codex:0" or a bare
     // "codex" still shows the live entry after account/source-based id changes.
-    readonly property var visibleEntries: prioritizeDefaultCodexAccount(
-        resolveVisibleEntries(entries, effectiveSelectedEntryIds)
-    )
+    readonly property var visibleEntries: {
+        const resolved = prioritizeDefaultCodexAccount(
+            resolveVisibleEntries(entries, effectiveSelectedEntryIds)
+        );
+        return resolved.length > 0 ? [resolved[0]] : [];
+    }
     readonly property var defaultEntry: entries.length > 0 ? entries[0] : null
     readonly property var primaryEntry: visibleEntries.length > 0 ? visibleEntries[0] : null
     readonly property int refreshInterval: Math.max(60, plasmoid.configuration.refreshIntervalSeconds || 300)
@@ -64,9 +62,7 @@ PlasmoidItem {
         // Restore before any refresh so the first paint can keep the last
         // selection even while the CLI is still loading.
         const restored = loadSelectedEntryIds();
-        selectedEntryIds = !multiProviderSelectionEnabled && restored.length > 1
-            ? restored.slice(0, 1)
-            : restored;
+        selectedEntryIds = restored.slice(0, 1);
         selectionHydrated = true;
         // Re-write after hydrate so the value is marked dirty in KConfig even
         // when it matches the in-memory default and would otherwise be skipped.
@@ -88,15 +84,6 @@ PlasmoidItem {
     onSelectedEntryIdsChanged: {
         // Model rebuild only. Persistence is explicit (toggle / reconcile /
         // hydrate) so Component destruction cannot clobber saved selection.
-        Qt.callLater(syncProviderEntryModel);
-    }
-    onMultiProviderSelectionEnabledChanged: {
-        if (!multiProviderSelectionEnabled && selectedEntryIds.length > 1) {
-            selectedEntryIds = selectedEntryIds.slice(0, 1);
-            if (selectionHydrated) {
-                persistSelectedEntryIds({ allowEmpty: false });
-            }
-        }
         Qt.callLater(syncProviderEntryModel);
     }
     onSnapshotChanged: Qt.callLater(syncProviderEntryModel)
@@ -1103,110 +1090,45 @@ PlasmoidItem {
         if (restored.length === 0) {
             return;
         }
-        if (!multiProviderSelectionEnabled && restored.length > 1) {
-            restored = restored.slice(0, 1);
-        }
-        selectedEntryIds = restored;
+        selectedEntryIds = restored.slice(0, 1);
         persistSelectedEntryIds({ allowEmpty: false, force: true });
     }
 
-    /**
-     * Map remembered selection onto the current entry list without dropping
-     * selections just because the id string changed across a Plasma restart.
-     */
+    // Keep one live provider/account entry selected as snapshots and IDs change.
     function reconcileSelectedEntryIds(entries) {
-        const previous = selectedEntryIds || [];
-        if (previous.length === 0) {
-            return;
-        }
         if (!entries || entries.length === 0) {
-            // Keep the remembered selection while data is empty/unavailable.
             return;
         }
-
-        const availableIds = {};
-        const byProvider = {};
-        for (let i = 0; i < entries.length; i += 1) {
-            const entry = entries[i];
-            if (!entry || !entry.id) {
-                continue;
-            }
-            availableIds[entry.id] = entry;
-            const provider = String(entry.provider || providerKeyFromEntryId(entry.id));
-            if (!byProvider[provider]) {
-                byProvider[provider] = [];
-            }
-            byProvider[provider].push(entry);
+        const previousId = String(selectedEntryIds.length > 0 ? selectedEntryIds[0] : "");
+        let nextEntry = entries.find(function(entry) {
+            return entry && String(entry.id || "") === previousId;
+        }) || null;
+        if (!nextEntry && previousId) {
+            const provider = providerKeyFromEntryId(previousId);
+            const rest = previousId.indexOf(":") === -1
+                ? ""
+                : previousId.slice(previousId.indexOf(":") + 1);
+            const candidates = entries.filter(function(entry) {
+                return entry && String(entry.provider || "") === provider;
+            });
+            nextEntry = candidates.find(function(entry) {
+                return rest && (
+                    String(entry.account || "") === rest
+                    || String(entry.source || "") === rest
+                    || String(entry.id || "").indexOf(":" + rest) !== -1
+                );
+            }) || candidates[0] || null;
         }
-
-        const next = [];
-        const used = {};
-        function pushUnique(entry) {
-            if (!entry || !entry.id || used[entry.id]) {
-                return;
-            }
-            used[entry.id] = true;
-            next.push(entry.id);
+        if (!nextEntry) {
+            nextEntry = entries[0];
         }
+        const nextId = String(nextEntry.id || nextEntry.provider || "");
+        const next = [nextId];
 
-        for (let i = 0; i < previous.length; i += 1) {
-            const selectedId = String(previous[i] || "");
-            if (!selectedId) {
-                continue;
-            }
-            if (availableIds[selectedId]) {
-                pushUnique(availableIds[selectedId]);
-                continue;
-            }
-
-            const provider = providerKeyFromEntryId(selectedId);
-            const rest = selectedId.indexOf(":") === -1 ? "" : selectedId.slice(selectedId.indexOf(":") + 1);
-            const candidates = byProvider[provider] || [];
-            if (candidates.length === 0) {
-                // Provider not in this snapshot — keep the token for a later
-                // refresh instead of permanently forgetting the choice.
-                if (!used[selectedId]) {
-                    used[selectedId] = true;
-                    next.push(selectedId);
-                }
-                continue;
-            }
-
-            let match = null;
-            if (rest) {
-                match = candidates.find(function(entry) {
-                    return entry.account === rest
-                        || entry.source === rest
-                        || String(entry.id) === selectedId
-                        || String(entry.id).indexOf(":" + rest) !== -1;
-                }) || null;
-            }
-            if (!match && candidates.length === 1) {
-                match = candidates[0];
-            }
-            if (!match && provider === selectedId && candidates.length > 0) {
-                // Provider-only token from selectedProviders fallback.
-                match = candidates[0];
-            }
-            if (match) {
-                pushUnique(match);
-            } else {
-                // Provider is present but the old account/source token no longer
-                // matches — keep the first live account instead of a dead id.
-                pushUnique(candidates[0]);
-            }
-        }
-
-        if (!multiProviderSelectionEnabled && next.length > 1) {
-            next.length = 1;
-        }
-
-        if (JSON.stringify(next) !== JSON.stringify(previous)) {
+        if (selectedEntryIds.length !== 1 || selectedEntryIds[0] !== nextId) {
             selectedEntryIds = next;
-            // Remapped ids should stick across restarts. Do not allowEmpty —
-            // reconcile should not invent a total clear.
             persistSelectedEntryIds({ allowEmpty: false });
-        } else if (selectionHydrated && previous.length > 0) {
+        } else if (selectionHydrated) {
             // Same tokens, but re-assert so KConfig keeps a dirty write after
             // long sessions / refresh-only updates.
             persistSelectedEntryIds({ allowEmpty: false });
@@ -1214,25 +1136,11 @@ PlasmoidItem {
     }
 
     function toggleEntrySelection(entryId) {
-        if (!multiProviderSelectionEnabled) {
-            selectedEntryIds = selectedEntryIds.length === 1 && selectedEntryIds[0] === entryId
-                ? []
-                : [entryId];
-            // User-driven: empty means "show all" and must be remembered.
-            persistSelectedEntryIds({ allowEmpty: true });
+        if (selectedEntryIds.length === 1 && selectedEntryIds[0] === entryId) {
             return;
         }
-        const selected = selectedEntryIds.slice();
-        const index = selected.indexOf(entryId);
-        if (index === -1) {
-            selected.push(entryId);
-        } else {
-            selected.splice(index, 1);
-        }
-        // Returning to an empty selection intentionally restores the
-        // unfiltered, all-provider view.
-        selectedEntryIds = selected;
-        persistSelectedEntryIds({ allowEmpty: true });
+        selectedEntryIds = [entryId];
+        persistSelectedEntryIds({ allowEmpty: false });
     }
 
     function entryJsonForModel(entry) {
@@ -1437,7 +1345,10 @@ PlasmoidItem {
         Layout.minimumWidth: Kirigami.Units.gridUnit * 18
         Layout.minimumHeight: Kirigami.Units.gridUnit * 12
         Layout.preferredWidth: Kirigami.Units.gridUnit * 24
-        Layout.preferredHeight: Kirigami.Units.gridUnit * 28
+        Layout.preferredHeight: Math.max(
+            Kirigami.Units.gridUnit * 12,
+            expandedContent.implicitHeight
+        )
         Layout.fillWidth: true
         Layout.fillHeight: true
         collapseMarginsHint: true
@@ -1448,25 +1359,39 @@ PlasmoidItem {
 
             RowLayout {
                 Layout.fillWidth: true
-                Layout.margins: Kirigami.Units.smallSpacing
-                // Prefer !== false so missing config (pre-upgrade) still shows the bar.
-                visible: plasmoid.configuration.showTopBar !== false
+                Layout.leftMargin: Kirigami.Units.largeSpacing
+                Layout.rightMargin: Kirigami.Units.largeSpacing
+                Layout.topMargin: Kirigami.Units.smallSpacing
+                spacing: Kirigami.Units.smallSpacing
 
-                PlasmaExtras.Heading {
-                    Layout.fillWidth: true
-                    level: 3
+                PlasmaComponents3.Label {
                     text: i18n("CodexBar")
+                    font.bold: true
                     elide: Text.ElideRight
                 }
 
+                PlasmaComponents3.Label {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    text: root.snapshot.generatedAt
+                        ? i18n("Updated %1", codexBar.relativeTime(root.snapshot.generatedAt))
+                        : ""
+                    color: Kirigami.Theme.disabledTextColor
+                    font.pixelSize: Kirigami.Theme.smallFont.pixelSize
+                    elide: Text.ElideRight
+                    visible: text.length > 0
+                }
+
                 PlasmaComponents3.BusyIndicator {
-                    Layout.preferredWidth: Kirigami.Units.iconSizes.smallMedium
-                    Layout.preferredHeight: Kirigami.Units.iconSizes.smallMedium
+                    Layout.preferredWidth: Kirigami.Units.iconSizes.small
+                    Layout.preferredHeight: Kirigami.Units.iconSizes.small
                     running: root.loading
                     visible: root.loading
                 }
 
                 PlasmaComponents3.ToolButton {
+                    Layout.preferredWidth: Kirigami.Units.iconSizes.smallMedium
+                    Layout.preferredHeight: Kirigami.Units.iconSizes.smallMedium
                     icon.name: "view-refresh"
                     text: i18n("Refresh")
                     display: QtControls.AbstractButton.IconOnly
@@ -1475,6 +1400,8 @@ PlasmoidItem {
                 }
 
                 PlasmaComponents3.ToolButton {
+                    Layout.preferredWidth: Kirigami.Units.iconSizes.smallMedium
+                    Layout.preferredHeight: Kirigami.Units.iconSizes.smallMedium
                     icon.name: "configure"
                     text: i18n("Configure")
                     display: QtControls.AbstractButton.IconOnly
@@ -1486,15 +1413,12 @@ PlasmoidItem {
                 Layout.fillWidth: true
                 Layout.leftMargin: Kirigami.Units.largeSpacing
                 Layout.rightMargin: Kirigami.Units.largeSpacing
-                Layout.topMargin: Kirigami.Units.smallSpacing
+                Layout.bottomMargin: Kirigami.Units.smallSpacing
                 entries: root.entries
                 selectedEntryIds: root.effectiveSelectedEntryIds
                 style: {
                     const value = String(plasmoid.configuration.providerSwitcherStyle || "tabs");
-                    if (value === "chips" || value === "none" || value === "tabs") {
-                        return value;
-                    }
-                    return "tabs";
+                    return value === "none" ? "none" : "tabs";
                 }
                 reorderEnabled: root.entries.length > 1
                 dragContainer: representation
@@ -1535,33 +1459,25 @@ PlasmoidItem {
             ListView {
                 id: providerList
 
-                // Attached ScrollBar paints over the view; reserve its width so
-                // right-edge labels (status, %, source) are not covered.
-                // Prefer !== false so missing config (pre-upgrade) still shows the bar.
-                readonly property bool scrollBarEnabled: plasmoid.configuration.showScrollbar !== false
-                readonly property bool scrollBarNeeded: scrollBarEnabled && contentHeight > height + 1
-                readonly property real scrollBarInset: scrollBarNeeded
-                    ? Math.max(verticalScrollBar.implicitWidth, Kirigami.Units.gridUnit * 0.75)
-                      + Kirigami.Units.smallSpacing
-                    : 0
-
                 Layout.fillWidth: true
-                // Fill whatever height the user gave the popup; do not cap the
-                // list — that left empty chrome and blocked taller resizes.
-                Layout.fillHeight: true
+                Layout.leftMargin: Kirigami.Units.largeSpacing
+                Layout.rightMargin: Kirigami.Units.largeSpacing
+                Layout.preferredHeight: contentHeight
                 Layout.minimumHeight: providerEntryModel.count > 0 ? Kirigami.Units.gridUnit : 0
+                Layout.maximumHeight: contentHeight
                 visible: providerEntryModel.count > 0
-                clip: true
-                spacing: Kirigami.Units.smallSpacing
+                interactive: height + 1 < contentHeight
+                clip: interactive
+                activeFocusOnTab: interactive
+                spacing: 0
                 boundsBehavior: Flickable.StopAtBounds
                 cacheBuffer: Kirigami.Units.gridUnit * 8
 
-                QtControls.ScrollBar.vertical: QtControls.ScrollBar {
-                    id: verticalScrollBar
-                    policy: providerList.scrollBarNeeded
-                        ? QtControls.ScrollBar.AsNeeded
-                        : QtControls.ScrollBar.AlwaysOff
-                }
+                Keys.onUpPressed: contentY = Math.max(0, contentY - Kirigami.Units.gridUnit * 3)
+                Keys.onDownPressed: contentY = Math.min(
+                    Math.max(0, contentHeight - height),
+                    contentY + Kirigami.Units.gridUnit * 3
+                )
 
                 model: providerEntryModel
 
@@ -1580,13 +1496,8 @@ PlasmoidItem {
                         }
                     }
 
-                    width: Math.max(
-                        0,
-                        providerList.width
-                            - Kirigami.Units.smallSpacing * 2
-                            - providerList.scrollBarInset
-                    )
-                    x: Kirigami.Units.smallSpacing
+                    width: providerList.width
+                    x: 0
 
                     entry: providerCard.entryData
                     providerName: codexBar.providerName(
@@ -1603,7 +1514,7 @@ PlasmoidItem {
                     showDefaultAccountAction: root.codexAccountCount > 1
                         && providerCard.entryData
                         && providerCard.entryData.provider === "codex"
-                    defaultAccount: showDefaultAccountAction
+                    defaultAccount: providerCard.entryData
                         && String(providerCard.entryData.account || "") === root.defaultCodexAccount
                     onSiteRequested: root.openProviderSite(providerCard.entryData)
                     onDefaultAccountRequested: root.makeDefaultCodexAccount(providerCard.entryData)
@@ -1643,14 +1554,11 @@ PlasmoidItem {
                 }
             }
 
-            PlasmaComponents3.Label {
-                Layout.fillWidth: true
-                Layout.margins: Kirigami.Units.smallSpacing
-                text: root.snapshot.generatedAt ? i18n("Updated %1", codexBar.relativeTime(root.snapshot.generatedAt)) : ""
-                color: Kirigami.Theme.disabledTextColor
-                font: Kirigami.Theme.smallFont
-                horizontalAlignment: Text.AlignRight
+            Item {
+                Layout.fillHeight: true
+                Layout.minimumHeight: 0
             }
+
         }
     }
 }

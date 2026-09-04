@@ -42,6 +42,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 iso_now="$(date -u +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo "2026-07-26T12:00:00Z")"
+reset_expires="$(date -u -d '+16 days 6 hours' +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo "2026-09-21T18:00:00Z")"
 day0="$(date -u +"%Y-%m-%d" 2>/dev/null || echo "2026-07-26")"
 day1="$(date -u -d 'yesterday' +"%Y-%m-%d" 2>/dev/null || echo "2026-07-25")"
 codex_second_weekly_percent="${CODEXBAR_MOCK_CODEX_SECOND_WEEKLY_PERCENT:-70}"
@@ -63,8 +64,15 @@ usage_json='[
       "codeReview": { "remainingPercent": 91 },
       "codexResetCredits": {
         "availableCount": 1,
-        "nextExpiresAt": "2026-08-12T17:49:58Z",
-        "items": [],
+        "nextExpiresAt": "'"$reset_expires"'",
+        "credits": [
+          {
+            "id": "mock-reset-credit",
+            "title": "Full reset",
+            "status": "available",
+            "expiresAt": "'"$reset_expires"'"
+          }
+        ],
         "updatedAt": "'"$iso_now"'"
       },
       "openaiDashboard": {

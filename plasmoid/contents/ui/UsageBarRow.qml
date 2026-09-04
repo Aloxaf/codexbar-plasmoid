@@ -10,29 +10,18 @@ ColumnLayout {
     property real percentLeft: 0
     property string resetsAt: ""
     property color accentColor: Kirigami.Theme.highlightColor
-    // Fill color: white when full, muted yellow mid, red when low (red by ~10%).
     readonly property color remainingColor: {
         const value = Number(percentLeft);
         if (!Number.isFinite(value)) {
             return accentColor;
         }
-        const t = Math.max(0, Math.min(100, value)) / 100;
-        // muted yellow around 55% remaining; pure red by 10%
-        const yellowAt = 0.55;
-        const redAt = 0.10;
-        // soft butter yellow (not pure/neon)
-        const yR = 1.0, yG = 0.92, yB = 0.45;
-        if (t <= redAt) {
-            return Qt.rgba(1, 0, 0, 1);
+        if (value <= 10) {
+            return Kirigami.Theme.negativeTextColor;
         }
-        if (t >= yellowAt) {
-            // white (1,1,1) → muted yellow
-            const u = (t - yellowAt) / (1 - yellowAt);
-            return Qt.rgba(1, 1 - (1 - yG) * (1 - u), 1 - (1 - yB) * (1 - u), 1);
+        if (value <= 25) {
+            return Kirigami.Theme.neutralTextColor;
         }
-        // muted yellow → red (1,0,0)
-        const u = (t - redAt) / (yellowAt - redAt);
-        return Qt.rgba(1, yG * u, yB * u, 1);
+        return accentColor;
     }
 
     spacing: Kirigami.Units.smallSpacing / 2
@@ -82,12 +71,14 @@ ColumnLayout {
         PlasmaComponents3.Label {
             Layout.fillWidth: true
             text: row.title
-            font: Kirigami.Theme.smallFont
+            font.bold: true
             elide: Text.ElideRight
         }
 
         PlasmaComponents3.Label {
-            text: Number.isFinite(Number(row.percentLeft)) ? Math.round(Number(row.percentLeft)) + "%" : "—"
+            text: Number.isFinite(Number(row.percentLeft))
+                ? i18n("%1 left", Math.round(Number(row.percentLeft)) + "%")
+                : "—"
             color: Kirigami.Theme.disabledTextColor
             font: Kirigami.Theme.smallFont
         }
@@ -116,5 +107,6 @@ ColumnLayout {
         color: Kirigami.Theme.disabledTextColor
         font: Kirigami.Theme.smallFont
         elide: Text.ElideRight
+        horizontalAlignment: Text.AlignRight
     }
 }

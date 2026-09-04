@@ -1024,7 +1024,8 @@ function normalizeLimitResetCredits(usage) {
   if (!raw || typeof raw !== "object") {
     return null;
   }
-  const items = asArray(raw.credits).map((credit) => {
+  const rawCredits = asArray(raw.credits);
+  const items = (rawCredits.length > 0 ? rawCredits : asArray(raw.items)).map((credit) => {
     const status = clean(credit?.status) || "unknown";
     return {
       id: clean(credit?.id) || null,
@@ -1038,7 +1039,10 @@ function normalizeLimitResetCredits(usage) {
   });
   const availableItems = items.filter((item) => String(item.status).toLowerCase() === "available");
   const availableCount = integerOrNull(raw.availableCount) ?? availableItems.length;
-  let nextExpiresAt = null;
+  let nextExpiresAt = raw.nextExpiresAt || raw.next_expires_at || null;
+  if (nextExpiresAt && !Number.isFinite(Date.parse(nextExpiresAt))) {
+    nextExpiresAt = null;
+  }
   for (const item of (availableItems.length > 0 ? availableItems : items)) {
     if (!item.expiresAt) {
       continue;

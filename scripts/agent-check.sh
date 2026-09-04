@@ -193,6 +193,7 @@ if [[ "$use_mock" -eq 1 ]] && command -v node >/dev/null 2>&1; then
               if(valued.tokenUsage?.sessionCostUSD!==3.21) process.exit(9);
               if(valued.subscriptionValue.usedPercentPoints!==5) process.exit(10);
               if(Math.abs(valued.subscriptionValue.estimatedFullQuotaValueUSD-64.2)>1e-9) process.exit(11);
+              if(!codexEntries.some(e=>e.limitResetCredits?.nextExpiresAt)) process.exit(12);
               if(claudeEntries.filter(e=>e.tokenUsage?.sessionCostUSD===0.8).length!==1) process.exit(8);
               console.log(j.entries.map(e=>e.provider).join(","));
             } catch { process.exit(4); }

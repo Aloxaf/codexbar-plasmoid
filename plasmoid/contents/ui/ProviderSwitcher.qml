@@ -9,12 +9,11 @@ Item {
 
     signal entrySelected(string entryId)
     signal orderCommitted(var orderedEntries)
-
     property var entries: []
     property var selectedEntryIds: []
     property var colorForProvider: null
     property bool reorderEnabled: true
-    // "tabs"  = compact pill buttons (icon + full label)
+    // "tabs"  = icon above label, with a highlight only for the active item
     // "chips" = card grid with usage bar / account (legacy)
     // "none"  = hide the switcher entirely
     property string style: "tabs"
@@ -39,7 +38,7 @@ Item {
     height: contentHeight
     visible: switcherVisible
 
-    readonly property bool canReorder: reorderEnabled && hasMultiple
+    readonly property bool canReorder: reorderEnabled && hasMultiple && isChipsStyle
 
     // Cards: equal grid cells; content is name + bar/balance + account.
     readonly property real chipMinWidth: {
@@ -54,13 +53,13 @@ Item {
     readonly property real chipRowHeight: Kirigami.Units.gridUnit * 3.4
 
     readonly property real tabRowHeight: Math.max(
-        Kirigami.Units.gridUnit * 1.75,
-        Kirigami.Theme.defaultFont.pixelSize + Kirigami.Units.smallSpacing * 3
+        Kirigami.Units.gridUnit * 2.6,
+        tabIconSize + Kirigami.Theme.smallFont.pixelSize + Kirigami.Units.largeSpacing
     )
     readonly property real tabIconSize: Kirigami.Units.iconSizes.small
-    readonly property real tabHPad: Kirigami.Units.smallSpacing + 6
-    readonly property real tabIconGap: Kirigami.Units.smallSpacing
-    readonly property real tabSpacing: Kirigami.Units.largeSpacing
+    readonly property real tabHPad: Kirigami.Units.smallSpacing
+    readonly property real tabIconGap: 0
+    readonly property real tabSpacing: Kirigami.Units.smallSpacing
 
     TextMetrics {
         id: tabTextMetrics
@@ -77,7 +76,11 @@ Item {
         tabTextMetrics.font = boldFont;
         tabTextMetrics.text = name;
         const textW = Math.ceil(Math.max(tabTextMetrics.advanceWidth, tabTextMetrics.boundingRect.width));
-        return Math.ceil(tabIconSize + tabIconGap + textW + tabHPad * 2 + 2);
+        return Math.ceil(Math.max(
+            Kirigami.Units.gridUnit * 3.5,
+            tabIconSize + tabHPad * 2,
+            textW + tabHPad * 2
+        ));
     }
 
     function visualModelItemAt(index) {
@@ -93,9 +96,10 @@ Item {
     }
 
     // Manual wrap layout (one DelegateModel, absolute positions):
-    // - tabs:  content min-width, flex-grow to fill each row (edge to edge)
+    // - tabs:  content-width items, centered without stretching sparse rows
     // - cards: equal-width grid columns, left-aligned (like the reference)
     property var itemGeom: []
+    property real canvasWidth: 0
     property real canvasHeight: 0
     property int layoutGeneration: 0
 
@@ -110,6 +114,7 @@ Item {
         const count = entryModel.count;
         if (count <= 0 || isHidden) {
             itemGeom = [];
+            canvasWidth = 0;
             canvasHeight = 0;
             layoutGeneration += 1;
             return;
@@ -139,58 +144,30 @@ Item {
                 };
             }
             const rows = Math.ceil(count / cols);
+            canvasWidth = available;
             canvasHeight = rows * h + Math.max(0, rows - 1) * gap;
             itemGeom = geoms;
             layoutGeneration += 1;
             return;
         }
 
-        // Tabs: pack by content min-width, flex-grow each row full width.
+        // Tabs stay on one horizontal track. A scrollable overflow is more
+        // stable than creating a sparse final row as providers are added.
         const mins = [];
+        let totalWidth = gap * Math.max(0, count - 1);
         for (let i = 0; i < count; ++i) {
-            mins.push(tabMinWidthFor(providerAtVisualIndex(i)));
+            const itemWidth = tabMinWidthFor(providerAtVisualIndex(i));
+            mins.push(itemWidth);
+            totalWidth += itemWidth;
         }
-        let index = 0;
-        let y = 0;
-        while (index < count) {
-            const rowStart = index;
-            let used = 0;
-            let cols = 0;
-            while (index < count) {
-                const nextUsed = used + mins[index] + (cols > 0 ? gap : 0);
-                if (cols > 0 && nextUsed > available) {
-                    break;
-                }
-                used = nextUsed;
-                cols += 1;
-                index += 1;
-            }
-            if (cols === 0) {
-                cols = 1;
-                used = mins[index];
-                index += 1;
-            }
-            const free = Math.max(0, available - used);
-            const extra = free / cols;
-            const widths = new Array(cols);
-            for (let c = 0; c < cols; ++c) {
-                widths[c] = Math.floor(mins[rowStart + c] + extra);
-            }
-            let sum = gap * Math.max(0, cols - 1);
-            for (let c = 0; c < cols; ++c) {
-                sum += widths[c];
-            }
-            widths[cols - 1] += available - sum;
-            let x = 0;
-            for (let c = 0; c < cols; ++c) {
-                const i = rowStart + c;
-                geoms[i] = { x: x, y: y, w: widths[c] };
-                x += widths[c] + gap;
-            }
-            y += h + gap;
+        let x = 0;
+        for (let i = 0; i < count; ++i) {
+            geoms[i] = { x: x, y: 0, w: mins[i] };
+            x += mins[i] + gap;
         }
         itemGeom = geoms;
-        canvasHeight = Math.max(0, y - gap);
+        canvasWidth = Math.max(available, totalWidth);
+        canvasHeight = h;
         layoutGeneration += 1;
     }
 
@@ -244,7 +221,20 @@ Item {
         if (reorderActive) {
             return;
         }
-        const list = entries || [];
+        const list = [];
+        const seen = {};
+        for (const entry of entries || []) {
+            const provider = String(entry && entry.provider || "");
+            const account = String(entry && entry.account || "");
+            const identity = account
+                ? provider + "\n" + account
+                : String(entry && entry.id || "");
+            if (!provider || seen[identity]) {
+                continue;
+            }
+            seen[identity] = true;
+            list.push(entry);
+        }
         let sameOrder = entryModel.count === list.length;
         if (sameOrder) {
             for (let index = 0; index < list.length; index += 1) {
@@ -297,14 +287,33 @@ Item {
         Qt.callLater(syncEntryModel);
     }
 
-    // Single canvas + single DelegateModel. Positions are precomputed so each
-    // wrapped row is centered (Flow would left-align).
-    Item {
+    // Single canvas + single DelegateModel. Tab overflow remains accessible
+    // without changing the dashboard height.
+    Flickable {
         id: layoutRoot
         anchors.left: parent.left
         anchors.right: parent.right
+        readonly property bool overflowing: switcher.isTabsStyle && contentWidth > width
+
         implicitHeight: switcher.canvasHeight
         height: implicitHeight
+        contentWidth: switcher.canvasWidth
+        contentHeight: switcher.canvasHeight
+        flickableDirection: Flickable.HorizontalFlick
+        boundsBehavior: Flickable.StopAtBounds
+        interactive: overflowing
+        clip: switcher.isTabsStyle
+        activeFocusOnTab: overflowing
+
+        Keys.onLeftPressed: contentX = Math.max(0, contentX - Kirigami.Units.gridUnit * 4)
+        Keys.onRightPressed: contentX = Math.min(
+            Math.max(0, contentWidth - width),
+            contentX + Kirigami.Units.gridUnit * 4
+        )
+
+        QtControls.ScrollBar.horizontal: QtControls.ScrollBar {
+            policy: QtControls.ScrollBar.AlwaysOff
+        }
 
         Repeater {
             model: DelegateModel {
@@ -416,23 +425,22 @@ Item {
 
                             Rectangle {
                                 anchors.fill: parent
-                                radius: switcher.isTabsStyle ? height / 2 : Kirigami.Units.cornerRadius
+                                radius: switcher.isTabsStyle
+                                    ? Kirigami.Units.cornerRadius * 2
+                                    : Kirigami.Units.cornerRadius
                                 color: {
                                     if (switcher.isTabsStyle) {
                                         if (dropDelegate.selected) {
-                                            return Qt.rgba(
+                                            return Kirigami.Theme.highlightColor;
+                                        }
+                                        return dragArea.containsMouse
+                                            ? Qt.rgba(
                                                 Kirigami.Theme.textColor.r,
                                                 Kirigami.Theme.textColor.g,
                                                 Kirigami.Theme.textColor.b,
-                                                0.16
-                                            );
-                                        }
-                                        return Qt.rgba(
-                                            Kirigami.Theme.textColor.r,
-                                            Kirigami.Theme.textColor.g,
-                                            Kirigami.Theme.textColor.b,
-                                            dragArea.containsMouse ? 0.10 : 0.06
-                                        );
+                                                0.05
+                                            )
+                                            : "transparent";
                                     }
                                     return dropDelegate.selected
                                         ? Qt.rgba(dropDelegate.accent.r, dropDelegate.accent.g, dropDelegate.accent.b, 0.16)
@@ -443,15 +451,15 @@ Item {
                                             dragArea.containsMouse ? 0.07 : 0.025
                                         );
                                 }
-                                border.width: 1
+                                border.width: switcher.isTabsStyle ? 0 : 1
                                 border.color: {
                                     if (switcher.isTabsStyle) {
                                         return dropDelegate.selected
                                             ? Qt.rgba(
-                                                Kirigami.Theme.textColor.r,
-                                                Kirigami.Theme.textColor.g,
-                                                Kirigami.Theme.textColor.b,
-                                                0.28
+                                                dropDelegate.accent.r,
+                                                dropDelegate.accent.g,
+                                                dropDelegate.accent.b,
+                                                0.58
                                             )
                                             : Qt.rgba(
                                                 Kirigami.Theme.textColor.r,
@@ -473,27 +481,63 @@ Item {
                                 Behavior on color { ColorAnimation { duration: 120 } }
                             }
 
-                            // Tabs: icon + full label
-                            Row {
+                            // Tabs: icon above label
+                            ColumnLayout {
                                 visible: switcher.isTabsStyle
-                                anchors.centerIn: parent
+                                anchors.fill: parent
+                                anchors.margins: Math.max(1, Math.round(Kirigami.Units.smallSpacing / 2))
                                 spacing: switcher.tabIconGap
 
                                 Kirigami.Icon {
-                                    width: switcher.tabIconSize
-                                    height: switcher.tabIconSize
-                                    anchors.verticalCenter: parent.verticalCenter
+                                    Layout.preferredWidth: switcher.tabIconSize
+                                    Layout.preferredHeight: switcher.tabIconSize
+                                    Layout.alignment: Qt.AlignHCenter
                                     source: switcher.providerIconSource(dropDelegate.provider)
                                     isMask: true
-                                    color: Kirigami.Theme.textColor
+                                    color: dropDelegate.selected
+                                        ? Kirigami.Theme.highlightedTextColor
+                                        : Kirigami.Theme.textColor
+                                    opacity: dropDelegate.selected ? 1 : 0.65
                                 }
 
-                                Text {
-                                    anchors.verticalCenter: parent.verticalCenter
+                                QtControls.Label {
+                                    Layout.fillWidth: true
                                     text: switcher.providerName(dropDelegate.provider)
-                                    color: Kirigami.Theme.textColor
+                                    color: dropDelegate.selected
+                                        ? Kirigami.Theme.highlightedTextColor
+                                        : Kirigami.Theme.disabledTextColor
+                                    font.family: Kirigami.Theme.smallFont.family
+                                    font.pixelSize: Kirigami.Theme.smallFont.pixelSize
                                     font.bold: dropDelegate.selected
-                                    font.pixelSize: Kirigami.Theme.defaultFont.pixelSize
+                                    horizontalAlignment: Text.AlignHCenter
+                                    elide: Text.ElideRight
+                                }
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: Kirigami.Units.smallSpacing
+                                    Layout.rightMargin: Kirigami.Units.smallSpacing
+                                    Layout.preferredHeight: Math.max(2, Math.round(Kirigami.Units.smallSpacing / 2))
+                                    radius: height / 2
+                                    color: dropDelegate.selected
+                                        ? "transparent"
+                                        : Qt.rgba(
+                                            Kirigami.Theme.textColor.r,
+                                            Kirigami.Theme.textColor.g,
+                                            Kirigami.Theme.textColor.b,
+                                            0.12
+                                        )
+
+                                    Rectangle {
+                                        anchors.left: parent.left
+                                        anchors.top: parent.top
+                                        anchors.bottom: parent.bottom
+                                        width: parent.width * switcher.primaryPercent(dropDelegate.entryData) / 100
+                                        radius: parent.radius
+                                        color: dropDelegate.accent
+                                        visible: !dropDelegate.selected
+                                        opacity: 0.72
+                                    }
                                 }
                             }
 

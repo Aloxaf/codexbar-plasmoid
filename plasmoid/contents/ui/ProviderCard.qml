@@ -19,7 +19,7 @@ PlasmaComponents3.Frame {
     signal siteRequested()
     signal defaultAccountRequested()
 
-    padding: Kirigami.Units.smallSpacing
+    padding: 0
 
     // Collapse to a compact error notice when the entry has an error and no
     // usage data to render (e.g. an expired OpenCode Go session in a
@@ -41,7 +41,7 @@ PlasmaComponents3.Frame {
     // content-sizing (children alone are ignored by Control's size calculation).
     contentItem: ColumnLayout {
         id: contentLayout
-        spacing: Kirigami.Units.smallSpacing
+        spacing: Kirigami.Units.largeSpacing
 
         RowLayout {
             Layout.fillWidth: true
@@ -83,54 +83,67 @@ PlasmaComponents3.Frame {
 
                 RowLayout {
                     Layout.fillWidth: true
+                    spacing: Kirigami.Units.smallSpacing
 
                     PlasmaComponents3.Label {
-                        Layout.fillWidth: !defaultAccountButton.visible
+                        Layout.maximumWidth: Math.max(
+                            0,
+                            parent.width
+                                - (defaultAccountButton.visible
+                                    ? defaultAccountButton.implicitWidth + parent.spacing
+                                    : 0)
+                        )
                         text: card.providerName
                         font.bold: true
+                        font.pointSize: Kirigami.Theme.defaultFont.pointSize + 1
                         elide: Text.ElideRight
                     }
 
-                    Item {
+                    QtControls.ToolButton {
                         id: defaultAccountButton
 
-                        Layout.leftMargin: Math.round(Kirigami.Units.smallSpacing / 2)
-                        Layout.preferredWidth: Kirigami.Units.iconSizes.small + Kirigami.Units.smallSpacing
-                        Layout.preferredHeight: Layout.preferredWidth
                         visible: card.showDefaultAccountAction
+                        enabled: !card.defaultAccount
+                        hoverEnabled: true
+                        focusPolicy: Qt.StrongFocus
+                        leftPadding: Kirigami.Units.smallSpacing
+                        rightPadding: Kirigami.Units.smallSpacing
+                        topPadding: 0
+                        bottomPadding: 0
+                        text: card.defaultAccount ? i18n("Default") : i18n("Set default")
+                        onClicked: card.defaultAccountRequested()
 
-                        readonly property string actionText: card.defaultAccount
-                            ? i18n("Default account")
-                            : i18n("Make default account")
-
-                        Kirigami.Icon {
-                            anchors.centerIn: parent
-                            width: Kirigami.Units.iconSizes.small
-                            height: width
-                            source: card.defaultAccount ? "rating" : "rating-unrated"
-                            isMask: true
-                            color: card.defaultAccount ? card.accentColor : Kirigami.Theme.textColor
-                            opacity: card.defaultAccount || defaultAccountMouseArea.containsMouse ? 1 : 0.72
+                        background: Rectangle {
+                            radius: Kirigami.Units.smallSpacing
+                            color: defaultAccountButton.hovered || defaultAccountButton.activeFocus
+                                ? Qt.rgba(
+                                    Kirigami.Theme.textColor.r,
+                                    Kirigami.Theme.textColor.g,
+                                    Kirigami.Theme.textColor.b,
+                                    0.1
+                                )
+                                : "transparent"
                         }
 
-                        MouseArea {
-                            id: defaultAccountMouseArea
-
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: card.defaultAccountRequested()
+                        contentItem: PlasmaComponents3.Label {
+                            text: defaultAccountButton.text
+                            font.pixelSize: Kirigami.Theme.smallFont.pixelSize
+                            font.bold: card.defaultAccount
+                            color: card.defaultAccount
+                                ? card.accentColor
+                                : Kirigami.Theme.disabledTextColor
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
                         }
 
                         QtControls.ToolTip {
-                            visible: defaultAccountMouseArea.containsMouse
-                            text: defaultAccountButton.actionText
+                            visible: defaultAccountButton.hovered && !card.defaultAccount
+                            text: i18n("Use this account for shared Codex totals")
                         }
                     }
 
                     Item {
                         Layout.fillWidth: true
-                        visible: defaultAccountButton.visible
                     }
                 }
 
@@ -230,89 +243,112 @@ PlasmaComponents3.Frame {
             }
         }
 
-        GridLayout {
+        ColumnLayout {
             Layout.fillWidth: true
-            visible: !card.isErrorOnly
-            columns: width > Kirigami.Units.gridUnit * 18 ? 2 : 1
-            rowSpacing: Kirigami.Units.smallSpacing
-            columnSpacing: Kirigami.Units.largeSpacing
+            visible: !card.isErrorOnly && (
+                card.showCredits && card.entry && card.entry.creditsRemaining !== null && !card.showBalanceSummary()
+                || card.showLimitResetCredits()
+            )
+            spacing: Kirigami.Units.smallSpacing
 
-            MetricLine {
+            Kirigami.Separator {
                 Layout.fillWidth: true
-                visible: card.showCredits && card.entry && card.entry.creditsRemaining !== null && !card.showBalanceSummary()
-                title: i18n("Credits")
-                value: card.entry ? Number(card.entry.creditsRemaining).toLocaleString(Qt.locale(), "f", 2) : "—"
             }
 
-            // Stacked in one grid cell so "Reset limits" / "Expires" share a
-            // label column and values line up (not interleaved with Today/30d).
+            PlasmaComponents3.Label {
+                Layout.fillWidth: true
+                text: i18n("Account")
+                font.bold: true
+            }
+
             GridLayout {
-                Layout.fillWidth: true
-                Layout.alignment: Qt.AlignTop
-                visible: card.showLimitResetCredits()
-                columns: 2
-                columnSpacing: Kirigami.Units.smallSpacing
-                rowSpacing: Math.max(1, Math.round(Kirigami.Units.smallSpacing / 2))
+                id: accountGrid
 
-                PlasmaComponents3.Label {
-                    text: i18n("Reset limits")
-                    color: Kirigami.Theme.disabledTextColor
-                    font: Kirigami.Theme.smallFont
-                    elide: Text.ElideRight
-                }
-                PlasmaComponents3.Label {
+                Layout.fillWidth: true
+                columns: width > Kirigami.Units.gridUnit * 18 ? 2 : 1
+                rowSpacing: Kirigami.Units.smallSpacing
+                columnSpacing: Kirigami.Units.largeSpacing
+
+                MetricLine {
                     Layout.fillWidth: true
-                    text: card.limitResetCreditsValue()
-                    font: Kirigami.Theme.smallFont
-                    elide: Text.ElideRight
+                    Layout.preferredWidth: (accountGrid.width - accountGrid.columnSpacing * (accountGrid.columns - 1)) / accountGrid.columns
+                    visible: card.showCredits && card.entry && card.entry.creditsRemaining !== null && !card.showBalanceSummary()
+                    titleWidth: Kirigami.Units.gridUnit * 3.5
+                    title: i18n("Credits")
+                    value: card.entry ? Number(card.entry.creditsRemaining).toLocaleString(Qt.locale(), "f", 2) : "—"
                 }
 
-                PlasmaComponents3.Label {
-                    visible: card.limitResetExpiresValue().length > 0
-                    text: i18n("Expires")
-                    color: Kirigami.Theme.disabledTextColor
-                    font: Kirigami.Theme.smallFont
-                    elide: Text.ElideRight
-                }
-                PlasmaComponents3.Label {
+                MetricLine {
                     Layout.fillWidth: true
-                    visible: card.limitResetExpiresValue().length > 0
-                    text: card.limitResetExpiresValue()
-                    font: Kirigami.Theme.smallFont
-                    elide: Text.ElideRight
+                    Layout.preferredWidth: (accountGrid.width - accountGrid.columnSpacing * (accountGrid.columns - 1)) / accountGrid.columns
+                    visible: card.showLimitResetCredits()
+                    titleWidth: Kirigami.Units.gridUnit * 3.5
+                    title: i18n("Resets")
+                    value: card.limitResetSummaryValue()
                 }
             }
+        }
 
-            MetricLine {
+        ColumnLayout {
+            Layout.fillWidth: true
+            visible: !card.isErrorOnly && !!(card.entry && (
+                card.entry.tokenUsage || card.entry.subscriptionValue
+            ))
+            spacing: Kirigami.Units.smallSpacing
+
+            Kirigami.Separator {
                 Layout.fillWidth: true
-                visible: card.entry && card.entry.tokenUsage
-                titleWidth: Kirigami.Units.gridUnit * 3.5
-                title: card.entry && card.entry.tokenUsage ? card.entry.tokenUsage.sessionLabel : i18n("Today")
-                value: costAndTokens("session")
             }
 
-            MetricLine {
+            PlasmaComponents3.Label {
                 Layout.fillWidth: true
-                visible: card.entry && card.entry.tokenUsage
-                titleWidth: Kirigami.Units.gridUnit * 3.5
-                title: card.entry && card.entry.tokenUsage ? card.entry.tokenUsage.last30DaysLabel : i18n("30d")
-                value: costAndTokens("last30")
+                text: i18n("Cost")
+                font.bold: true
             }
 
-            MetricLine {
-                Layout.fillWidth: true
-                visible: !!(card.entry && card.entry.subscriptionValue)
-                titleWidth: Kirigami.Units.gridUnit * 3.5
-                title: i18n("Used")
-                value: card.subscriptionPercentText()
-            }
+            GridLayout {
+                id: costGrid
 
-            MetricLine {
                 Layout.fillWidth: true
-                visible: !!(card.entry && card.entry.subscriptionValue)
-                titleWidth: Kirigami.Units.gridUnit * 3.5
-                title: i18n("Value")
-                value: card.subscriptionValueText()
+                columns: width > Kirigami.Units.gridUnit * 18 ? 2 : 1
+                rowSpacing: Kirigami.Units.smallSpacing
+                columnSpacing: Kirigami.Units.largeSpacing
+
+                MetricLine {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: (costGrid.width - costGrid.columnSpacing * (costGrid.columns - 1)) / costGrid.columns
+                    visible: card.entry && card.entry.tokenUsage
+                    titleWidth: Kirigami.Units.gridUnit * 3.5
+                    title: card.entry && card.entry.tokenUsage ? card.entry.tokenUsage.sessionLabel : i18n("Today")
+                    value: costAndTokens("session")
+                }
+
+                MetricLine {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: (costGrid.width - costGrid.columnSpacing * (costGrid.columns - 1)) / costGrid.columns
+                    visible: card.entry && card.entry.tokenUsage
+                    titleWidth: Kirigami.Units.gridUnit * 3.5
+                    title: card.entry && card.entry.tokenUsage ? card.entry.tokenUsage.last30DaysLabel : i18n("30d")
+                    value: costAndTokens("last30")
+                }
+
+                MetricLine {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: (costGrid.width - costGrid.columnSpacing * (costGrid.columns - 1)) / costGrid.columns
+                    visible: !!(card.entry && card.entry.subscriptionValue)
+                    titleWidth: Kirigami.Units.gridUnit * 3.5
+                    title: i18n("Used")
+                    value: card.subscriptionPercentText()
+                }
+
+                MetricLine {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: (costGrid.width - costGrid.columnSpacing * (costGrid.columns - 1)) / costGrid.columns
+                    visible: !!(card.entry && card.entry.subscriptionValue)
+                    titleWidth: Kirigami.Units.gridUnit * 3.5
+                    title: i18n("Value")
+                    value: card.subscriptionValueText()
+                }
             }
         }
 
@@ -321,7 +357,7 @@ PlasmaComponents3.Frame {
 
             Layout.fillWidth: true
             // Collapse fully when inactive so content height tracks real cards.
-            Layout.preferredHeight: active ? Kirigami.Units.gridUnit * 3.5 : 0
+            Layout.preferredHeight: active ? Kirigami.Units.gridUnit * 5 : 0
             active: !card.isErrorOnly
                 && card.showHistory
                 && card.entry
@@ -330,9 +366,25 @@ PlasmaComponents3.Frame {
             visible: active
 
             sourceComponent: Component {
-                HistoryChart {
-                    points: card.entry && card.entry.dailyUsage ? card.entry.dailyUsage : []
-                    accentColor: card.accentColor
+                ColumnLayout {
+                    spacing: Kirigami.Units.smallSpacing
+
+                    Kirigami.Separator {
+                        Layout.fillWidth: true
+                    }
+
+                    PlasmaComponents3.Label {
+                        Layout.fillWidth: true
+                        text: i18n("Recent usage")
+                        font.bold: true
+                    }
+
+                    HistoryChart {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        points: card.entry && card.entry.dailyUsage ? card.entry.dailyUsage : []
+                        accentColor: card.accentColor
+                    }
                 }
             }
         }
@@ -369,7 +421,6 @@ PlasmaComponents3.Frame {
             font: Kirigami.Theme.smallFont
             elide: Text.ElideRight
             visible: text.length > 0
-            horizontalAlignment: Text.AlignRight
         }
     }
 
@@ -516,6 +567,14 @@ PlasmaComponents3.Frame {
         return i18np("%1 available", "%1 available", count);
     }
 
+    function limitResetSummaryValue() {
+        const available = limitResetCreditsValue();
+        const expires = limitResetExpiresValue();
+        return expires.length > 0
+            ? available + " · " + expires
+            : available;
+    }
+
     function limitResetExpiresValue() {
         if (!showLimitResetCredits()) {
             return "";
@@ -535,14 +594,13 @@ PlasmaComponents3.Frame {
         const totalMinutes = Math.floor(diffMs / 60000);
         const days = Math.floor(totalMinutes / (60 * 24));
         const hours = Math.floor((totalMinutes % (60 * 24)) / 60);
-        // Value-only phrasing; the row title is already "Expires".
         if (days > 0) {
-            return i18n("in %1d %2h", days, hours);
+            return i18n("%1d %2h", days, hours);
         }
         if (hours > 0) {
             const minutes = totalMinutes % 60;
-            return i18n("in %1h %2m", hours, minutes);
+            return i18n("%1h %2m", hours, minutes);
         }
-        return i18n("in %1m", Math.max(1, totalMinutes));
+        return i18n("%1m", Math.max(1, totalMinutes));
     }
 }
