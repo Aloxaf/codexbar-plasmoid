@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { recordCodexSubscriptionValue } from "../plasmoid/contents/code/codex-subscription-value.mjs";
+import { recordCodexSubscriptionValue, withCodexSubscriptionValueHistory } from "../plasmoid/contents/code/codex-subscription-value.mjs";
 
 function sample(stateHome, accountIdentity, percentLeft, now, sessionCostUSD = 3.21) {
   return recordCodexSubscriptionValue({
@@ -15,6 +15,70 @@ function sample(stateHome, accountIdentity, percentLeft, now, sessionCostUSD = 3
     stateHome,
   });
 }
+
+// 历史曲线按日累计重置前后的消耗，缺少观测时不能拿相邻日期补值。
+test("maps recorded daily segments to estimates without filling gaps or crossing accounts", () => {
+  const stateHome = fs.mkdtempSync(path.join(os.tmpdir(), "codex-subscription-value-"));
+  try {
+    [80, 75, 100, 95].forEach((percent, hour) => {
+      sample(stateHome, "main@example.com", percent, new Date(2026, 7, 25, 9 + hour));
+    });
+    sample(stateHome, "main@example.com", 90, new Date(2026, 7, 26, 9));
+    sample(stateHome, "main@example.com", 85, new Date(2026, 7, 26, 18));
+    sample(stateHome, "main@example.com", 85, new Date(2026, 7, 28, 9));
+    const dailyUsage = [
+      { dayKey: "2026-08-25", costUSD: 20, totalTokens: 100 },
+      { dayKey: "2026-08-26", costUSD: 30 },
+      { dayKey: "2026-08-27", costUSD: 40 },
+      { dayKey: "2026-08-28", costUSD: 50 },
+    ];
+    const read = (accountIdentity, days = dailyUsage) => withCodexSubscriptionValueHistory({
+      accountIdentity, dailyUsage: days, stateHome,
+    });
+    assert.deepEqual(read("main@example.com").map(day => day.estimatedFullQuotaValueUSD), [200, 600, null, null]);
+    assert.equal(read("main@example.com")[0].totalTokens, 100);
+    assert.equal(dailyUsage[0].estimatedFullQuotaValueUSD, undefined);
+    assert.deepEqual(read("other@example.com").map(day => day.estimatedFullQuotaValueUSD), [null, null, null, null]);
+    for (const costUSD of [null, undefined, "invalid", -1]) {
+      assert.equal(read("main@example.com", [{ dayKey: "2026-08-25", costUSD }])[0].estimatedFullQuotaValueUSD, null);
+    }
+    // 费用日历会补齐全零占位项；额度观测本身不能证明该日费用已成功读取。
+    assert.equal(read("main@example.com", [{
+      dayKey: "2026-08-25", costUSD: 0, totalTokens: 0, models: [],
+    }])[0].estimatedFullQuotaValueUSD, null);
+    assert.equal(read("main@example.com", [{
+      dayKey: "2026-08-25", costUSD: 0, totalTokens: 100, models: [],
+    }])[0].estimatedFullQuotaValueUSD, 0);
+    assert.equal(read("main@example.com", [{
+      dayKey: "2026-08-25", costUSD: 0, totalTokens: 0, models: [{ name: "test-model", costUSD: 0 }],
+    }])[0].estimatedFullQuotaValueUSD, 0);
+    const historyRoot = path.join(stateHome, "codexbar-plasmoid", "codex-usage-history");
+    assert.equal(fs.readdirSync(historyRoot).length, 1);
+    assert.deepEqual(fs.readdirSync(path.join(historyRoot, fs.readdirSync(historyRoot)[0])).sort(), [
+      "2026-08-25.json", "2026-08-26.json", "2026-08-28.json",
+    ]);
+  } finally {
+    fs.rmSync(stateHome, { recursive: true, force: true });
+  }
+});
+
+// 今日曲线必须与 Value 卡片一致，包括卡片因没有消耗而暂无估值的情况。
+test("uses the current subscription summary in preference to daily cost", () => {
+  const stateHome = fs.mkdtempSync(path.join(os.tmpdir(), "codex-subscription-value-"));
+  try {
+    sample(stateHome, "main@example.com", 80, new Date(2026, 7, 25, 9));
+    const subscriptionValue = sample(stateHome, "main@example.com", 75, new Date(2026, 7, 25, 18), 10);
+    const args = {
+      accountIdentity: "main@example.com", stateHome,
+      dailyUsage: [{ dayKey: "2026-08-25", costUSD: 30 }], subscriptionValue,
+    };
+    assert.equal(withCodexSubscriptionValueHistory(args)[0].estimatedFullQuotaValueUSD, 200);
+    subscriptionValue.estimatedFullQuotaValueUSD = null;
+    assert.equal(withCodexSubscriptionValueHistory(args)[0].estimatedFullQuotaValueUSD, null);
+  } finally {
+    fs.rmSync(stateHome, { recursive: true, force: true });
+  }
+});
 
 test("keeps one segment while the daily percentage decreases", () => {
   const stateHome = fs.mkdtempSync(path.join(os.tmpdir(), "codex-subscription-value-"));
@@ -156,6 +220,15 @@ test("migrates version 1 endpoints through the segment rules", () => {
       first: { recordedAt: "2026-08-26T01:00:00.000Z", percentLeft: 80 },
       last: { recordedAt: "2026-08-26T02:00:00.000Z", percentLeft: 75 },
     }, null, 2)}\n`);
+
+    // 展示旧日期只读取端点，不迁移或重写历史文件。
+    const historical = withCodexSubscriptionValueHistory({
+      accountIdentity: "main@example.com",
+      dailyUsage: [{ dayKey: "2026-08-26", costUSD: 10 }],
+      stateHome,
+    });
+    assert.equal(historical[0].estimatedFullQuotaValueUSD, 200);
+    assert.equal(JSON.parse(fs.readFileSync(decreasingRecordPath, "utf8")).version, 1);
 
     const decreasing = sample(stateHome, "main@example.com", 70, new Date(2026, 7, 26, 11, 0));
     assert.equal(decreasing.usedPercentPoints, 10);

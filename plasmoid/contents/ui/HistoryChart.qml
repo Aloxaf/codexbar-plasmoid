@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.components 3.0 as PlasmaComponents3
+import "../code/model-history.mjs" as ModelHistory
 
 Item {
     id: chart
@@ -9,36 +10,44 @@ Item {
     property var points: []
     property color accentColor: Kirigami.Theme.highlightColor
 
-    // 整条序列使用同一单位，避免无费用的日期混入 token 数量。
-    readonly property bool usesCost: (points || []).some(function(point) {
-        const cost = Number(point && point.costUSD);
-        return Number.isFinite(cost) && cost > 0;
-    })
+    readonly property var history: ModelHistory.buildModelHistory(points || [])
+    readonly property bool usesCost: history.usesCost
     readonly property string unitLabel: usesCost ? i18n("USD") : i18n("tokens")
-    readonly property var values: (points || []).map(function(point) {
-        const value = Number(point && (chart.usesCost ? point.costUSD : point.totalTokens));
-        return Number.isFinite(value) && value > 0 ? value : 0;
+    readonly property real maxValue: history.maxValue
+    readonly property var weeklyValues: (points || []).map(function(point) {
+        const value = point.estimatedFullQuotaValueUSD;
+        return value !== null && value !== undefined && Number.isFinite(Number(value)) && Number(value) >= 0
+            ? Number(value) : null;
     })
-    readonly property real maxValue: {
-        let max = 0;
-        for (const value of chart.values) {
-            if (Number.isFinite(value) && value > max) {
-                max = value;
-            }
-        }
-        return max;
+    readonly property bool hasWeeklyValues: weeklyValues.some(value => value !== null)
+    readonly property real weeklyScaleMax: {
+        const maximum = Math.max(0, ...weeklyValues.filter(value => value !== null));
+        if (maximum <= 0) return 1;
+        const step = Math.pow(10, Math.floor(Math.log10(maximum)));
+        return Math.ceil(maximum / step) * step;
     }
+    readonly property real weeklyAxisWidth: hasWeeklyValues ? weeklyAxisMaximum.implicitWidth + Kirigami.Units.smallSpacing * 2 : 0
+    readonly property real legendHeight: legend.visible ? legend.implicitHeight + Kirigami.Units.smallSpacing : 0
+    // 从服务商强调色派生固定配色，其他用量使用主题灰色。
+    readonly property var seriesColors: history.series.map(function(series, index) {
+        return series.other
+            ? Qt.tint(Kirigami.Theme.backgroundColor, Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.45))
+            : Qt.hsla((chart.accentColor.hslHue + index * 0.19) % 1,
+                chart.accentColor.hslSaturation, chart.accentColor.hslLightness, 1);
+    })
 
     RowLayout {
+        id: bars
         anchors.left: parent.left
         anchors.right: parent.right
+        anchors.rightMargin: chart.weeklyAxisWidth
         anchors.top: parent.top
         anchors.bottom: dateLabels.top
         anchors.bottomMargin: Kirigami.Units.smallSpacing
         spacing: Kirigami.Units.smallSpacing * 0.75
 
         Repeater {
-            model: chart.points || []
+            model: chart.history.days
 
             Item {
                 id: dayCell
@@ -49,20 +58,184 @@ Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
 
-                readonly property real value: {
-                    const list = chart.values;
-                    const item = list && list.length > index ? list[index] : 0;
-                    return Number.isFinite(item) ? item : 0;
-                }
+                readonly property real value: modelData.total
                 readonly property bool hasUsage: dayCell.value > 0
-                readonly property bool hasLimitReset: {
-                    const resets = modelData && modelData.limitResets;
-                    return Array.isArray(resets) && resets.length > 0;
-                }
+                // 日汇总与模型明细分组排版，不混入额度重置记录。
+                PlasmaComponents3.ToolTip {
+                    id: dayTooltip
+                    readonly property var point: chart.points[dayCell.index]
+                    readonly property string dayTitle: point.dayKey === Qt.formatDate(new Date(), "yyyy-MM-dd")
+                        ? i18n("Today · %1", chart.formatShortDate(point.dayKey))
+                        : chart.formatShortDate(point.dayKey)
+                    readonly property string costText: "USD " + Number(point.costUSD || 0).toLocaleString(Qt.locale(), "f", point.costUSD > 0 && point.costUSD < 1 ? 4 : 2)
+                    readonly property string tokensText: chart.formatTokenCount(point.totalTokens)
+                    readonly property bool showTokens: !chart.usesCost || Number(point.totalTokens) > 0
+                    readonly property var models: point.models || []
+                    readonly property bool hasWeeklyEstimate: point.estimatedFullQuotaValueUSD !== null
+                        && point.estimatedFullQuotaValueUSD !== undefined
+                        && Number.isFinite(Number(point.estimatedFullQuotaValueUSD))
+                    visible: dayHover.hovered
+                    delay: 250
+                    text: dayTitle + (chart.usesCost ? "\n" + costText : "") + (showTokens ? "\n" + i18n("%1 tokens", tokensText) : "")
+                        + (hasWeeklyEstimate ? "\n" + i18n("Est. weekly: USD %1", Number(point.estimatedFullQuotaValueUSD).toLocaleString(Qt.locale(), "f", 2)) : "")
 
-                PlasmaComponents3.ToolTip.delay: 250
-                PlasmaComponents3.ToolTip.visible: dayHover.hovered && PlasmaComponents3.ToolTip.text !== ""
-                PlasmaComponents3.ToolTip.text: chart.formatDayTooltip(modelData)
+                    contentItem: ColumnLayout {
+                        spacing: Kirigami.Units.smallSpacing
+                        Kirigami.Theme.colorSet: Kirigami.Theme.Tooltip
+                        Kirigami.Theme.inherit: false
+
+                        PlasmaComponents3.Label {
+                            text: dayTooltip.dayTitle
+                            font: Kirigami.Theme.smallFont
+                            opacity: 0.7
+                            Layout.bottomMargin: Kirigami.Units.smallSpacing
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: chart.usesCost
+                            PlasmaComponents3.Label {
+                                Layout.fillWidth: true
+                                text: i18n("Cost")
+                                font: Kirigami.Theme.smallFont
+                                opacity: 0.7
+                            }
+                            PlasmaComponents3.Label {
+                                text: dayTooltip.costText
+                                font.family: Kirigami.Theme.smallFont.family
+                                font.pixelSize: Kirigami.Theme.smallFont.pixelSize
+                                font.weight: Font.DemiBold
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: dayTooltip.showTokens
+                            PlasmaComponents3.Label {
+                                Layout.fillWidth: true
+                                text: i18n("Tokens")
+                                font: Kirigami.Theme.smallFont
+                                opacity: 0.7
+                            }
+                            PlasmaComponents3.Label {
+                                text: dayTooltip.tokensText
+                                font.family: Kirigami.Theme.smallFont.family
+                                font.pixelSize: Kirigami.Theme.smallFont.pixelSize
+                                font.weight: Font.DemiBold
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: dayTooltip.hasWeeklyEstimate
+                            PlasmaComponents3.Label {
+                                Layout.fillWidth: true
+                                text: i18n("Est. weekly")
+                                font: Kirigami.Theme.smallFont
+                                opacity: 0.7
+                            }
+                            PlasmaComponents3.Label {
+                                text: "USD " + Number(dayTooltip.point.estimatedFullQuotaValueUSD).toLocaleString(Qt.locale(), "f", 2)
+                                font.family: Kirigami.Theme.smallFont.family
+                                font.pixelSize: Kirigami.Theme.smallFont.pixelSize
+                                font.weight: Font.DemiBold
+                            }
+                        }
+
+                        Kirigami.Separator {
+                            Layout.fillWidth: true
+                            Layout.topMargin: Kirigami.Units.smallSpacing
+                            Layout.bottomMargin: Kirigami.Units.smallSpacing
+                            visible: dayTooltip.models.length > 0
+                            opacity: 0.4
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: dayTooltip.models.length > 0
+                            spacing: Kirigami.Units.largeSpacing
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.maximumWidth: Kirigami.Units.gridUnit * 11
+                                spacing: Kirigami.Units.smallSpacing
+
+                                PlasmaComponents3.Label {
+                                    text: i18n("Model")
+                                    font: Kirigami.Theme.smallFont
+                                    opacity: 0.7
+                                }
+
+                                Repeater {
+                                    model: dayTooltip.models
+                                    RowLayout {
+                                        id: modelRow
+                                        required property var modelData
+                                        Layout.fillWidth: true
+                                        spacing: Kirigami.Units.smallSpacing
+
+                                        Rectangle {
+                                            Layout.preferredWidth: Kirigami.Units.smallSpacing * 2
+                                            Layout.preferredHeight: Kirigami.Units.smallSpacing * 2
+                                            radius: Kirigami.Units.smallSpacing / 2
+                                            color: {
+                                                const index = chart.history.series.findIndex(series => !series.other && series.name === modelRow.modelData.name);
+                                                return index >= 0 ? chart.seriesColors[index] : Kirigami.Theme.disabledTextColor;
+                                            }
+                                        }
+                                        PlasmaComponents3.Label {
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
+                                            text: modelRow.modelData.name
+                                            font: Kirigami.Theme.smallFont
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+                                }
+                            }
+
+                            ColumnLayout {
+                                visible: chart.usesCost
+                                spacing: Kirigami.Units.smallSpacing
+                                PlasmaComponents3.Label {
+                                    Layout.alignment: Qt.AlignRight
+                                    text: i18n("USD")
+                                    font: Kirigami.Theme.smallFont
+                                    opacity: 0.7
+                                }
+                                Repeater {
+                                    model: dayTooltip.models
+                                    PlasmaComponents3.Label {
+                                        required property var modelData
+                                        Layout.alignment: Qt.AlignRight
+                                        text: Number(modelData.costUSD || 0).toLocaleString(Qt.locale(), "f", modelData.costUSD > 0 && modelData.costUSD < 1 ? 4 : 2)
+                                        font: Kirigami.Theme.smallFont
+                                    }
+                                }
+                            }
+
+                            ColumnLayout {
+                                visible: dayTooltip.showTokens
+                                spacing: Kirigami.Units.smallSpacing
+                                PlasmaComponents3.Label {
+                                    Layout.alignment: Qt.AlignRight
+                                    text: i18n("Tokens")
+                                    font: Kirigami.Theme.smallFont
+                                    opacity: 0.7
+                                }
+                                Repeater {
+                                    model: dayTooltip.models
+                                    PlasmaComponents3.Label {
+                                        required property var modelData
+                                        Layout.alignment: Qt.AlignRight
+                                        text: chart.formatTokenCount(modelData.totalTokens)
+                                        font: Kirigami.Theme.smallFont
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
 
                 HoverHandler {
                     id: dayHover
@@ -78,39 +251,130 @@ Item {
                 }
 
                 // 柱间保留空隙；零用量只保留图表基线。
-                Rectangle {
+                Canvas {
+                    id: stackedBar
                     anchors.horizontalCenter: parent.horizontalCenter
                     anchors.bottom: parent.bottom
                     width: parent.width
                     height: dayCell.hasUsage
                         ? Math.max(Kirigami.Units.smallSpacing / 4, parent.height * dayCell.value / chart.maxValue)
                         : 0
-                    radius: Math.min(Kirigami.Units.smallSpacing / 2, width / 4, height / 2)
-                    color: chart.accentColor
                     opacity: dayHover.hovered ? 1 : 0.8
+                    antialiasing: true
+
+                    readonly property var segments: dayCell.modelData.segments
+                    readonly property var colors: chart.seriesColors
+                    readonly property color fallbackColor: chart.accentColor
+                    onSegmentsChanged: requestPaint()
+                    onColorsChanged: requestPaint()
+                    onFallbackColorChanged: requestPaint()
+                    onWidthChanged: requestPaint()
+                    onHeightChanged: requestPaint()
+
+                    onPaint: {
+                        const ctx = getContext("2d");
+                        ctx.reset();
+                        ctx.clearRect(0, 0, width, height);
+                        if (height <= 0) return;
+                        const radius = Math.min(Kirigami.Units.smallSpacing / 2, width / 4, height / 2);
+                        ctx.save();
+                        ctx.beginPath();
+                        ctx.roundedRect(0, 0, width, height, radius, radius);
+                        ctx.clip();
+                        // 只裁整根柱的外轮廓，内部色块保持无缝拼接。
+                        ctx.fillStyle = colors.length ? colors[0] : fallbackColor;
+                        ctx.fillRect(0, 0, width, height);
+                        for (let index = 0; index < segments.length; index++) {
+                            const segment = segments[index];
+                            if (segment.value <= 0) continue;
+                            ctx.fillStyle = colors[index];
+                            ctx.fillRect(0, height * (1 - (segment.offset + segment.value) / dayCell.value),
+                                width, height * segment.value / dayCell.value);
+                        }
+                        ctx.restore();
+                    }
                 }
 
-                // Marker for an unused limit reset landing on this day.
-                Rectangle {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    anchors.top: parent.top
-                    anchors.topMargin: 1
-                    width: Math.max(3, Math.min(parent.width - 1, 5))
-                    height: width
-                    radius: width / 2
-                    visible: dayCell.hasLimitReset
-                    color: Kirigami.Theme.neutralTextColor
-                    opacity: dayHover.hovered ? 1 : 0.85
-                    border.width: 1
-                    border.color: Qt.rgba(Kirigami.Theme.backgroundColor.r, Kirigami.Theme.backgroundColor.g, Kirigami.Theme.backgroundColor.b, 0.6)
-                }
             }
         }
+    }
+
+    // 周额度估算独立使用右轴，缺少每日观测时断线，不补插值。
+    Canvas {
+        id: weeklyLine
+        anchors.fill: bars
+        antialiasing: true
+        visible: chart.hasWeeklyValues
+        readonly property var values: chart.weeklyValues
+        readonly property real scaleMaximum: chart.weeklyScaleMax
+        readonly property color strokeColor: Qt.hsla(
+            (chart.accentColor.hslHue + 0.08) % 1, 0.18,
+            Kirigami.Theme.textColor.hslLightness * 0.55 + Kirigami.Theme.backgroundColor.hslLightness * 0.45, 0.8)
+        onValuesChanged: requestPaint()
+        onScaleMaximumChanged: requestPaint()
+        onStrokeColorChanged: requestPaint()
+        onWidthChanged: requestPaint()
+        onHeightChanged: requestPaint()
+
+        onPaint: {
+            const ctx = getContext("2d");
+            ctx.reset();
+            ctx.clearRect(0, 0, width, height);
+            const inset = Kirigami.Units.smallSpacing / 2;
+            const cellWidth = (width - bars.spacing * (values.length - 1)) / Math.max(1, values.length);
+            const positions = values.map((value, index) => value === null ? null : ({
+                x: cellWidth / 2 + index * (cellWidth + bars.spacing),
+                y: inset + Math.max(0, height - inset * 2) * (1 - value / scaleMaximum)
+            }));
+            ctx.strokeStyle = strokeColor;
+            ctx.fillStyle = strokeColor;
+            ctx.lineWidth = Kirigami.Units.smallSpacing * 0.375;
+            ctx.lineJoin = "round";
+            ctx.lineCap = "round";
+            ctx.beginPath();
+            let connected = false;
+            for (const position of positions) {
+                if (position === null) {
+                    connected = false;
+                    continue;
+                }
+                if (connected) ctx.lineTo(position.x, position.y);
+                else ctx.moveTo(position.x, position.y);
+                connected = true;
+            }
+            ctx.stroke();
+            for (const position of positions) {
+                if (position === null) continue;
+                ctx.beginPath();
+                ctx.arc(position.x, position.y, inset, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
+    }
+
+    PlasmaComponents3.Label {
+        id: weeklyAxisMaximum
+        anchors.right: parent.right
+        anchors.top: bars.top
+        visible: chart.hasWeeklyValues
+        text: Number(chart.weeklyScaleMax).toLocaleString(Qt.locale(), "f", chart.weeklyScaleMax < 1 ? 2 : 0)
+        font: Kirigami.Theme.smallFont
+        opacity: 0.7
+    }
+
+    PlasmaComponents3.Label {
+        anchors.right: parent.right
+        anchors.bottom: bars.bottom
+        visible: chart.hasWeeklyValues
+        text: "0"
+        font: Kirigami.Theme.smallFont
+        opacity: 0.7
     }
 
     Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
+        anchors.rightMargin: chart.weeklyAxisWidth
         anchors.bottom: dateLabels.top
         anchors.bottomMargin: Kirigami.Units.smallSpacing
         height: Kirigami.Units.smallSpacing / 4
@@ -122,7 +386,9 @@ Item {
         id: dateLabels
         anchors.left: parent.left
         anchors.right: parent.right
+        anchors.rightMargin: chart.weeklyAxisWidth
         anchors.bottom: parent.bottom
+        anchors.bottomMargin: chart.legendHeight
 
         PlasmaComponents3.Label {
             Layout.fillWidth: true
@@ -138,91 +404,52 @@ Item {
         }
     }
 
+    Flow {
+        id: legend
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        visible: chart.history.series.length > 0
+        spacing: Kirigami.Units.smallSpacing * 2
+
+        Repeater {
+            model: chart.history.series
+
+            Row {
+                id: legendItem
+                required property var modelData
+                required property int index
+                spacing: Kirigami.Units.smallSpacing
+
+                Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Kirigami.Units.smallSpacing * 2
+                    height: width
+                    radius: Kirigami.Units.smallSpacing / 2
+                    color: chart.seriesColors[legendItem.index]
+                }
+
+                PlasmaComponents3.Label {
+                    width: Math.min(implicitWidth, Math.max(0,
+                        (legend.width - legend.spacing) / 2 - Kirigami.Units.smallSpacing * 3))
+                    text: legendItem.modelData.other ? i18n("Other") : legendItem.modelData.name
+                    font: Kirigami.Theme.smallFont
+                    elide: Text.ElideRight
+                }
+
+                HoverHandler { id: legendHover }
+                PlasmaComponents3.ToolTip.visible: legendHover.hovered
+                PlasmaComponents3.ToolTip.delay: Qt.styleHints.mousePressAndHoldInterval
+                PlasmaComponents3.ToolTip.text: modelData.other
+                    ? i18n("Other models and usage without a model breakdown") : modelData.name
+            }
+        }
+
+    }
+
     function formatShortDate(dayKey) {
         const date = new Date(String(dayKey) + "T00:00:00");
         return Number.isFinite(date.getTime()) ? Qt.formatDate(date, "MMM d") : "";
-    }
-
-    function formatDayTooltip(point) {
-        if (!point) {
-            return "";
-        }
-
-        const lines = [];
-        lines.push(formatDayTitle(point.dayKey));
-
-        const cost = Number(point.costUSD);
-        const tokens = Number(point.totalTokens);
-        const hasCost = Number.isFinite(cost) && cost > 0;
-        const hasTokens = Number.isFinite(tokens) && tokens > 0;
-
-        if (hasCost || hasTokens) {
-            const parts = [];
-            if (hasCost) {
-                parts.push("$" + Number(cost).toLocaleString(Qt.locale(), "f", cost >= 10 ? 2 : 4));
-            }
-            if (hasTokens) {
-                parts.push(formatTokenCount(tokens) + " tokens");
-            }
-            lines.push(parts.join(" · "));
-        } else {
-            lines.push(i18n("No usage"));
-        }
-
-        const models = Array.isArray(point.models) ? point.models : [];
-        if (models.length > 0) {
-            lines.push("");
-            lines.push(i18n("Models"));
-            for (const model of models) {
-                const name = String(model.name || model.modelName || "model");
-                const modelCost = Number(model.costUSD);
-                const modelTokens = Number(model.totalTokens);
-                const bits = [];
-                if (Number.isFinite(modelCost) && modelCost > 0) {
-                    bits.push("$" + Number(modelCost).toLocaleString(Qt.locale(), "f", modelCost >= 10 ? 2 : 4));
-                }
-                if (Number.isFinite(modelTokens) && modelTokens > 0) {
-                    bits.push(formatTokenCount(modelTokens));
-                }
-                lines.push(bits.length > 0 ? (name + ": " + bits.join(" · ")) : name);
-            }
-        }
-
-        const resets = Array.isArray(point.limitResets) ? point.limitResets : [];
-        if (resets.length > 0) {
-            lines.push("");
-            lines.push(i18n("Unused limit resets"));
-            for (const reset of resets) {
-                const title = String(reset.title || i18n("Limit"));
-                const left = Number(reset.percentLeft);
-                const leftText = Number.isFinite(left) ? Math.round(left) + "%" : "—";
-                const when = formatResetWhen(reset.resetsAt, point.dayKey);
-                lines.push(title + ": " + i18n("%1 unused", leftText) + (when ? " · " + when : ""));
-            }
-        }
-
-        return lines.join("\n");
-    }
-
-    function formatDayTitle(dayKey) {
-        if (!dayKey) {
-            return i18n("Day");
-        }
-        const parts = String(dayKey).split("-");
-        if (parts.length !== 3) {
-            return String(dayKey);
-        }
-        const year = Number(parts[0]);
-        const month = Number(parts[1]);
-        const day = Number(parts[2]);
-        if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) {
-            return String(dayKey);
-        }
-        const date = new Date(year, month - 1, day);
-        if (!Number.isFinite(date.getTime())) {
-            return String(dayKey);
-        }
-        return Qt.formatDate(date, Qt.DefaultLocaleLongDate);
     }
 
     function formatTokenCount(value) {
@@ -240,38 +467,5 @@ Item {
             return Number(n / 1_000).toLocaleString(Qt.locale(), "f", n >= 10_000 ? 0 : 1) + "K";
         }
         return Number(n).toLocaleString(Qt.locale(), "f", 0);
-    }
-
-    function formatResetWhen(resetsAt, dayKey) {
-        if (!resetsAt) {
-            return i18n("resets this day");
-        }
-        const date = new Date(resetsAt);
-        if (!Number.isFinite(date.getTime())) {
-            return i18n("resets this day");
-        }
-        const todayKey = Qt.formatDate(new Date(), "yyyy-MM-dd");
-        const resetDayKey = Qt.formatDate(date, "yyyy-MM-dd");
-        if (resetDayKey === todayKey) {
-            return i18n("resets today at %1", Qt.formatTime(date, Qt.DefaultLocaleShortDate));
-        }
-        if (dayKey === resetDayKey) {
-            return i18n("resets at %1", Qt.formatTime(date, Qt.DefaultLocaleShortDate));
-        }
-        // Upcoming reset shown on today's hover (reset day may be outside the series).
-        const diffMs = date.getTime() - Date.now();
-        if (diffMs <= 0) {
-            return i18n("resetting…");
-        }
-        const totalMinutes = Math.floor(diffMs / 60000);
-        const days = Math.floor(totalMinutes / (60 * 24));
-        const hours = Math.floor((totalMinutes % (60 * 24)) / 60);
-        if (days > 0) {
-            return i18n("resets in %1d %2h (%3)", days, hours, Qt.formatDate(date, Qt.DefaultLocaleShortDate));
-        }
-        if (hours > 0) {
-            return i18n("resets in %1h (%2)", hours, Qt.formatTime(date, Qt.DefaultLocaleShortDate));
-        }
-        return i18n("resets soon (%1)", Qt.formatTime(date, Qt.DefaultLocaleShortDate));
     }
 }

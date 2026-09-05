@@ -31,6 +31,20 @@ PlasmoidItem {
         }
     }
 
+    // 真实加载仪表盘依赖；部分 QML 编译错误只显示在错误页，不会写入进程日志。
+    Loader {
+        id: dashboardLoader
+        visible: false
+        source: "../../../../plasmoid/contents/ui/ProviderCard.qml"
+
+        onStatusChanged: {
+            if (status === Loader.Error) {
+                console.error("CONFIG_SMOKE_FAIL dashboard loader error");
+                Qt.quit();
+            }
+        }
+    }
+
     Timer {
         interval: 100
         repeat: true
@@ -38,7 +52,7 @@ PlasmoidItem {
         onTriggered: {
             harness.attempts += 1;
             const page = providersLoader.item;
-            if (!page || page.accountDiscoveryBusy) {
+            if (!page || page.accountDiscoveryBusy || dashboardLoader.status !== Loader.Ready) {
                 if (harness.attempts < 150) {
                     return;
                 }

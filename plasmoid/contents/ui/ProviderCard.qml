@@ -395,7 +395,7 @@ PlasmaComponents3.Frame {
 
             Layout.fillWidth: true
             // Collapse fully when inactive so content height tracks real cards.
-            Layout.preferredHeight: active ? Kirigami.Units.gridUnit * 5 : 0
+            Layout.preferredHeight: active ? Kirigami.Units.gridUnit * 5 + (item ? item.legendHeight : 0) : 0
             active: !card.isErrorOnly
                 && card.showHistory
                 && card.entry
@@ -405,6 +405,7 @@ PlasmaComponents3.Frame {
 
             sourceComponent: Component {
                 ColumnLayout {
+                    readonly property real legendHeight: historyChart.legendHeight
                     spacing: Kirigami.Units.smallSpacing
 
                     RowLayout {

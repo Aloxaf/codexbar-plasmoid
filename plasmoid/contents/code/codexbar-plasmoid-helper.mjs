@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { recordCodexSubscriptionValue } from "./codex-subscription-value.mjs";
+import { recordCodexSubscriptionValue, withCodexSubscriptionValueHistory } from "./codex-subscription-value.mjs";
 
 const args = parseArgs(process.argv.slice(2));
 // KDE's plasmoid process inherits the user's session env from systemd --user
@@ -811,12 +811,19 @@ function normalizeSnapshot(usagePayload, costPayload) {
       entry.subscriptionValue = null;
       const weeklyRow = entry.rows.find((row) => row.id === "secondary");
       const accountIdentity = rawAccountIdentity(item);
-      if (weeklyRow && accountIdentity) {
+      if (accountIdentity) {
         try {
-          entry.subscriptionValue = recordCodexSubscriptionValue({
+          if (weeklyRow) {
+            entry.subscriptionValue = recordCodexSubscriptionValue({
+              accountIdentity,
+              weeklyRow,
+              tokenUsage: entry.tokenUsage,
+            });
+          }
+          entry.dailyUsage = withCodexSubscriptionValueHistory({
             accountIdentity,
-            weeklyRow,
-            tokenUsage: entry.tokenUsage,
+            dailyUsage: entry.dailyUsage,
+            subscriptionValue: entry.subscriptionValue,
           });
         } catch {
           // Usage remains useful when the external state directory is unavailable.
