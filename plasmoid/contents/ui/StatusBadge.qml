@@ -11,6 +11,14 @@ RowLayout {
     visible: indicator.length > 0
     spacing: Kirigami.Units.smallSpacing / 2
 
+    PlasmaComponents3.ToolTip.visible: statusHover.hovered && PlasmaComponents3.ToolTip.text.length > 0
+    PlasmaComponents3.ToolTip.text: badge.status && badge.status.description || ""
+    PlasmaComponents3.ToolTip.delay: Kirigami.Units.toolTipDelay
+
+    HoverHandler {
+        id: statusHover
+    }
+
     Rectangle {
         Layout.preferredWidth: Kirigami.Units.smallSpacing
         Layout.preferredHeight: Kirigami.Units.smallSpacing
@@ -23,7 +31,8 @@ RowLayout {
         // instead of colliding with the list scrollbar on the right edge.
         Layout.maximumWidth: Kirigami.Units.gridUnit * 10
         text: statusText()
-        color: Kirigami.Theme.disabledTextColor
+        color: Kirigami.Theme.textColor
+        opacity: 0.7
         font: Kirigami.Theme.smallFont
         elide: Text.ElideRight
     }
@@ -32,12 +41,13 @@ RowLayout {
         if (!status) {
             return "";
         }
+        if (indicator === "none") {
+            return i18n("Operational");
+        }
         if (status.description) {
             return status.description;
         }
         switch (indicator) {
-        case "none":
-            return i18n("Operational");
         case "minor":
             return i18n("Partial outage");
         case "major":

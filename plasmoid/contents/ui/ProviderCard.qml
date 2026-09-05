@@ -16,6 +16,21 @@ PlasmaComponents3.Frame {
     property bool showDefaultAccountAction: false
     property bool defaultAccount: false
 
+    // 汇总近 30 天已记录的模型明细，仅展示 token 用量最多的三个模型。
+    readonly property var topModels: {
+        const totals = new Map();
+        for (const day of (entry && entry.dailyUsage ? entry.dailyUsage : [])) {
+            for (const model of day.models) {
+                if (model.totalTokens > 0) {
+                    totals.set(model.name, (totals.get(model.name) || 0) + model.totalTokens);
+                }
+            }
+        }
+        return Array.from(totals, ([name, tokens]) => ({ name, tokens }))
+            .sort((a, b) => b.tokens - a.tokens)
+            .slice(0, 3);
+    }
+
     signal siteRequested()
     signal defaultAccountRequested()
 
@@ -160,6 +175,20 @@ PlasmaComponents3.Frame {
             StatusBadge {
                 status: card.entry ? card.entry.status : null
             }
+
+            PlasmaComponents3.ToolButton {
+                id: infoButton
+                visible: card.footerInfo().length > 0
+                icon.name: "help-about"
+                icon.width: Kirigami.Units.iconSizes.small
+                icon.height: Kirigami.Units.iconSizes.small
+                text: i18n("Provider details")
+                display: QtControls.AbstractButton.IconOnly
+                Accessible.description: card.footerInfo()
+                PlasmaComponents3.ToolTip.text: card.footerInfo()
+                PlasmaComponents3.ToolTip.visible: hovered || activeFocus
+                PlasmaComponents3.ToolTip.delay: Qt.styleHints.mousePressAndHoldInterval
+            }
         }
 
         Repeater {
@@ -167,6 +196,7 @@ PlasmaComponents3.Frame {
             model: card.entry && card.entry.rows ? card.entry.rows : []
 
             UsageBarRow {
+                required property var modelData
                 Layout.fillWidth: true
                 title: modelData.title
                 percentLeft: modelData.percentLeft
@@ -244,6 +274,7 @@ PlasmaComponents3.Frame {
         }
 
         ColumnLayout {
+            id: accountSection
             Layout.fillWidth: true
             visible: !card.isErrorOnly && (
                 card.showCredits && card.entry && card.entry.creditsRemaining !== null && !card.showBalanceSummary()
@@ -253,12 +284,14 @@ PlasmaComponents3.Frame {
 
             Kirigami.Separator {
                 Layout.fillWidth: true
+                opacity: 0.35
             }
 
             PlasmaComponents3.Label {
                 Layout.fillWidth: true
                 text: i18n("Account")
-                font.bold: true
+                font.pointSize: Kirigami.Theme.smallFont.pointSize
+                font.weight: Font.DemiBold
             }
 
             GridLayout {
@@ -298,12 +331,15 @@ PlasmaComponents3.Frame {
 
             Kirigami.Separator {
                 Layout.fillWidth: true
+                visible: !accountSection.visible
+                opacity: 0.35
             }
 
             PlasmaComponents3.Label {
                 Layout.fillWidth: true
                 text: i18n("Cost")
-                font.bold: true
+                font.pointSize: Kirigami.Theme.smallFont.pointSize
+                font.weight: Font.DemiBold
             }
 
             GridLayout {
@@ -339,6 +375,7 @@ PlasmaComponents3.Frame {
                     titleWidth: Kirigami.Units.gridUnit * 3.5
                     title: i18n("Used")
                     value: card.subscriptionPercentText()
+                    description: i18n("Weekly quota consumed today, based on observed changes in the remaining allowance.")
                 }
 
                 MetricLine {
@@ -348,6 +385,7 @@ PlasmaComponents3.Frame {
                     titleWidth: Kirigami.Units.gridUnit * 3.5
                     title: i18n("Value")
                     value: card.subscriptionValueText()
+                    description: i18n("Estimated API-equivalent value of a full weekly quota, extrapolated from today's estimated cost and observed quota consumption.")
                 }
             }
         }
@@ -369,21 +407,84 @@ PlasmaComponents3.Frame {
                 ColumnLayout {
                     spacing: Kirigami.Units.smallSpacing
 
-                    Kirigami.Separator {
+                    RowLayout {
                         Layout.fillWidth: true
-                    }
 
-                    PlasmaComponents3.Label {
-                        Layout.fillWidth: true
-                        text: i18n("Recent usage")
-                        font.bold: true
+                        PlasmaComponents3.Label {
+                            Layout.fillWidth: true
+                            text: i18n("Recent usage")
+                            font.pointSize: Kirigami.Theme.smallFont.pointSize
+                            font.weight: Font.DemiBold
+                        }
+
+                        PlasmaComponents3.Label {
+                            text: historyChart.unitLabel
+                            font: Kirigami.Theme.smallFont
+                            opacity: 0.65
+                        }
                     }
 
                     HistoryChart {
+                        id: historyChart
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         points: card.entry && card.entry.dailyUsage ? card.entry.dailyUsage : []
                         accentColor: card.accentColor
+                    }
+                }
+            }
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            visible: !card.isErrorOnly && card.showHistory && card.topModels.length > 0
+            spacing: Kirigami.Units.smallSpacing
+
+            RowLayout {
+                Layout.fillWidth: true
+
+                PlasmaComponents3.Label {
+                    Layout.fillWidth: true
+                    text: i18n("Top models")
+                    font.pointSize: Kirigami.Theme.smallFont.pointSize
+                    font.weight: Font.DemiBold
+                }
+
+                PlasmaComponents3.Label {
+                    text: i18n("30d · tokens")
+                    font: Kirigami.Theme.smallFont
+                    opacity: 0.65
+                }
+            }
+
+            Repeater {
+                model: card.topModels
+
+                RowLayout {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    spacing: Kirigami.Units.largeSpacing
+
+                    PlasmaComponents3.Label {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: modelData.name
+                        font: Kirigami.Theme.smallFont
+                        elide: Text.ElideRight
+
+                        HoverHandler {
+                            id: modelHover
+                        }
+
+                        QtControls.ToolTip.visible: modelHover.hovered
+                        QtControls.ToolTip.text: i18n("%1: recorded token usage over the last 30 days", modelData.name)
+                        QtControls.ToolTip.delay: Qt.styleHints.mousePressAndHoldInterval
+                    }
+
+                    PlasmaComponents3.Label {
+                        Layout.minimumWidth: implicitWidth
+                        text: card.tokenText(modelData.tokens)
+                        font: Kirigami.Theme.smallFont
                     }
                 }
             }
@@ -414,14 +515,6 @@ PlasmaComponents3.Frame {
             }
         }
 
-        PlasmaComponents3.Label {
-            Layout.fillWidth: true
-            text: card.footerInfo()
-            color: Kirigami.Theme.disabledTextColor
-            font: Kirigami.Theme.smallFont
-            elide: Text.ElideRight
-            visible: text.length > 0
-        }
     }
 
     function subtitle() {

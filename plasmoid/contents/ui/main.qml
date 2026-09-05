@@ -1359,14 +1359,15 @@ PlasmoidItem {
 
             RowLayout {
                 Layout.fillWidth: true
-                Layout.leftMargin: Kirigami.Units.largeSpacing
-                Layout.rightMargin: Kirigami.Units.largeSpacing
-                Layout.topMargin: Kirigami.Units.smallSpacing
+                Layout.leftMargin: Kirigami.Units.largeSpacing * 1.5
+                Layout.rightMargin: Kirigami.Units.largeSpacing * 1.5
+                Layout.topMargin: Kirigami.Units.largeSpacing
                 spacing: Kirigami.Units.smallSpacing
 
                 PlasmaComponents3.Label {
                     text: i18n("CodexBar")
-                    font.bold: true
+                    font.weight: Font.DemiBold
+                    font.pixelSize: Kirigami.Theme.smallFont.pixelSize
                     elide: Text.ElideRight
                 }
 
@@ -1376,7 +1377,8 @@ PlasmoidItem {
                     text: root.snapshot.generatedAt
                         ? i18n("Updated %1", codexBar.relativeTime(root.snapshot.generatedAt))
                         : ""
-                    color: Kirigami.Theme.disabledTextColor
+                    color: Kirigami.Theme.textColor
+                    opacity: 0.65
                     font.pixelSize: Kirigami.Theme.smallFont.pixelSize
                     elide: Text.ElideRight
                     visible: text.length > 0
@@ -1411,9 +1413,10 @@ PlasmoidItem {
 
             ProviderSwitcher {
                 Layout.fillWidth: true
-                Layout.leftMargin: Kirigami.Units.largeSpacing
-                Layout.rightMargin: Kirigami.Units.largeSpacing
-                Layout.bottomMargin: Kirigami.Units.smallSpacing
+                Layout.leftMargin: Kirigami.Units.largeSpacing * 1.5
+                Layout.rightMargin: Kirigami.Units.largeSpacing * 1.5
+                Layout.topMargin: Kirigami.Units.smallSpacing
+                Layout.bottomMargin: Kirigami.Units.largeSpacing
                 entries: root.entries
                 selectedEntryIds: root.effectiveSelectedEntryIds
                 style: {
@@ -1460,8 +1463,9 @@ PlasmoidItem {
                 id: providerList
 
                 Layout.fillWidth: true
-                Layout.leftMargin: Kirigami.Units.largeSpacing
-                Layout.rightMargin: Kirigami.Units.largeSpacing
+                Layout.leftMargin: Kirigami.Units.largeSpacing * 1.5
+                Layout.rightMargin: Kirigami.Units.largeSpacing * 1.5
+                Layout.bottomMargin: Kirigami.Units.largeSpacing * 1.5
                 Layout.preferredHeight: contentHeight
                 Layout.minimumHeight: providerEntryModel.count > 0 ? Kirigami.Units.gridUnit : 0
                 Layout.maximumHeight: contentHeight

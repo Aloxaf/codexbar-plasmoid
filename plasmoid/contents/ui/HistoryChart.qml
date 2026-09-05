@@ -9,13 +9,15 @@ Item {
     property var points: []
     property color accentColor: Kirigami.Theme.highlightColor
 
-    readonly property var values: (points || []).map(function(point) {
+    // 整条序列使用同一单位，避免无费用的日期混入 token 数量。
+    readonly property bool usesCost: (points || []).some(function(point) {
         const cost = Number(point && point.costUSD);
-        if (Number.isFinite(cost) && cost > 0) {
-            return cost;
-        }
-        const tokens = Number(point && point.totalTokens);
-        return Number.isFinite(tokens) && tokens > 0 ? tokens : 0;
+        return Number.isFinite(cost) && cost > 0;
+    })
+    readonly property string unitLabel: usesCost ? i18n("USD") : i18n("tokens")
+    readonly property var values: (points || []).map(function(point) {
+        const value = Number(point && (chart.usesCost ? point.costUSD : point.totalTokens));
+        return Number.isFinite(value) && value > 0 ? value : 0;
     })
     readonly property real maxValue: {
         let max = 0;
@@ -28,8 +30,12 @@ Item {
     }
 
     RowLayout {
-        anchors.fill: parent
-        spacing: 2
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.bottom: dateLabels.top
+        anchors.bottomMargin: Kirigami.Units.smallSpacing
+        spacing: Kirigami.Units.smallSpacing * 0.75
 
         Repeater {
             model: chart.points || []
@@ -62,34 +68,26 @@ Item {
                     id: dayHover
                 }
 
-                // Transparent hit target for the full column height.
+                // 整列提供悬停区域，低用量的日期也容易查看。
                 Rectangle {
                     anchors.fill: parent
                     color: dayHover.hovered
                         ? Qt.rgba(chart.accentColor.r, chart.accentColor.g, chart.accentColor.b, 0.12)
                         : "transparent"
-                    radius: 2
+                    radius: Kirigami.Units.smallSpacing / 2
                 }
 
-                // Usage bar. Zero-usage days stay a flat baseline tick.
+                // 柱间保留空隙；零用量只保留图表基线。
                 Rectangle {
-                    anchors.left: parent.left
-                    anchors.right: parent.right
+                    anchors.horizontalCenter: parent.horizontalCenter
                     anchors.bottom: parent.bottom
-                    anchors.leftMargin: 0
-                    anchors.rightMargin: 0
-                    height: {
-                        if (!dayCell.hasUsage) {
-                            return 2;
-                        }
-                        if (chart.maxValue <= 0) {
-                            return 2;
-                        }
-                        return Math.max(2, parent.height * (dayCell.value / chart.maxValue));
-                    }
-                    radius: Math.max(1, width / 2)
+                    width: parent.width
+                    height: dayCell.hasUsage
+                        ? Math.max(Kirigami.Units.smallSpacing / 4, parent.height * dayCell.value / chart.maxValue)
+                        : 0
+                    radius: Math.min(Kirigami.Units.smallSpacing / 2, width / 4, height / 2)
                     color: chart.accentColor
-                    opacity: dayCell.hasUsage ? (dayHover.hovered ? 0.95 : 0.72) : 0.28
+                    opacity: dayHover.hovered ? 1 : 0.8
                 }
 
                 // Marker for an unused limit reset landing on this day.
@@ -108,6 +106,41 @@ Item {
                 }
             }
         }
+    }
+
+    Rectangle {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: dateLabels.top
+        anchors.bottomMargin: Kirigami.Units.smallSpacing
+        height: Kirigami.Units.smallSpacing / 4
+        color: Kirigami.Theme.textColor
+        opacity: 0.12
+    }
+
+    RowLayout {
+        id: dateLabels
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+
+        PlasmaComponents3.Label {
+            Layout.fillWidth: true
+            text: chart.points.length > 0 ? chart.formatShortDate(chart.points[0].dayKey) : ""
+            font: Kirigami.Theme.smallFont
+            opacity: 0.65
+        }
+
+        PlasmaComponents3.Label {
+            text: chart.points.length > 1 ? chart.formatShortDate(chart.points[chart.points.length - 1].dayKey) : ""
+            font: Kirigami.Theme.smallFont
+            opacity: 0.65
+        }
+    }
+
+    function formatShortDate(dayKey) {
+        const date = new Date(String(dayKey) + "T00:00:00");
+        return Number.isFinite(date.getTime()) ? Qt.formatDate(date, "MMM d") : "";
     }
 
     function formatDayTooltip(point) {

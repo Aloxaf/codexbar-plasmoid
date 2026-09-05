@@ -73,7 +73,7 @@
       <default>true</default>
     </entry>
     <entry name="showHistory" type="Bool">
-      <label>Show usage history chart</label>
+      <label>Show usage history</label>
       <default>true</default>
     </entry>
     <entry name="refreshIntervalSeconds" type="Int">

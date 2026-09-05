@@ -8,18 +8,28 @@ RowLayout {
 
     property string title: ""
     property string value: ""
+    property string description: ""
     // When > 0, reserve a fixed title column so stacked MetricLines align values.
     property real titleWidth: 0
     property int valueAlignment: Text.AlignLeft
 
     spacing: Kirigami.Units.smallSpacing
 
+    PlasmaComponents3.ToolTip.text: description
+    PlasmaComponents3.ToolTip.visible: metricHover.hovered && description.length > 0
+    PlasmaComponents3.ToolTip.delay: Qt.styleHints.mousePressAndHoldInterval
+    Accessible.description: description
+
+    HoverHandler {
+        id: metricHover
+    }
+
     PlasmaComponents3.Label {
         id: titleLabel
         Layout.preferredWidth: metric.titleWidth > 0 ? metric.titleWidth : implicitWidth
         Layout.maximumWidth: metric.titleWidth > 0 ? metric.titleWidth : -1
         text: metric.title
-        color: Kirigami.Theme.disabledTextColor
+        opacity: 0.7
         font: Kirigami.Theme.smallFont
         elide: Text.ElideRight
     }

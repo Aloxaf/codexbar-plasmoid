@@ -66,8 +66,7 @@ Item {
         font: Kirigami.Theme.defaultFont
     }
 
-    function tabMinWidthFor(provider) {
-        const name = providerName(provider);
+    function tabMinWidthFor(name) {
         const boldFont = Qt.font({
             family: Kirigami.Theme.defaultFont.family,
             pixelSize: Kirigami.Theme.defaultFont.pixelSize,
@@ -88,11 +87,6 @@ Item {
             return visualModel.items.get(index).model;
         }
         return index >= 0 && index < entryModel.count ? entryModel.get(index) : null;
-    }
-
-    function providerAtVisualIndex(index) {
-        const item = visualModelItemAt(index);
-        return item ? String(item.provider || "") : "";
     }
 
     // Manual wrap layout (one DelegateModel, absolute positions):
@@ -156,7 +150,7 @@ Item {
         const mins = [];
         let totalWidth = gap * Math.max(0, count - 1);
         for (let i = 0; i < count; ++i) {
-            const itemWidth = tabMinWidthFor(providerAtVisualIndex(i));
+            const itemWidth = tabMinWidthFor(visualModelItemAt(i).tabLabel);
             mins.push(itemWidth);
             totalWidth += itemWidth;
         }
@@ -235,6 +229,19 @@ Item {
             seen[identity] = true;
             list.push(entry);
         }
+        // 同服务商账号使用短编号，完整账号保留在悬停提示中。
+        const counts = {};
+        const ordinals = {};
+        for (const entry of list) {
+            counts[entry.provider] = (counts[entry.provider] || 0) + 1;
+        }
+        const labels = list.map(function(entry) {
+            const provider = entry.provider;
+            ordinals[provider] = (ordinals[provider] || 0) + 1;
+            return counts[provider] > 1
+                ? i18n("%1 %2", providerName(provider), ordinals[provider])
+                : providerName(provider);
+        });
         let sameOrder = entryModel.count === list.length;
         if (sameOrder) {
             for (let index = 0; index < list.length; index += 1) {
@@ -250,6 +257,7 @@ Item {
                 entryModel.set(index, {
                     entryId: String(entry.id || ""),
                     provider: String(entry.provider || ""),
+                    tabLabel: labels[index],
                     entryJson: entryJsonForModel(entry)
                 });
             }
@@ -262,6 +270,7 @@ Item {
             entryModel.append({
                 entryId: String(entry.id || ""),
                 provider: String(entry.provider || ""),
+                tabLabel: labels[index],
                 entryJson: entryJsonForModel(entry)
             });
         }
@@ -326,6 +335,7 @@ Item {
                     required property int index
                     required property string entryId
                     required property string provider
+                    required property string tabLabel
                     required property string entryJson
 
                     property int visualIndex: DelegateModel.itemsIndex
@@ -431,7 +441,12 @@ Item {
                                 color: {
                                     if (switcher.isTabsStyle) {
                                         if (dropDelegate.selected) {
-                                            return Kirigami.Theme.highlightColor;
+                                            return Qt.rgba(
+                                                Kirigami.Theme.highlightColor.r,
+                                                Kirigami.Theme.highlightColor.g,
+                                                Kirigami.Theme.highlightColor.b,
+                                                0.12
+                                            );
                                         }
                                         return dragArea.containsMouse
                                             ? Qt.rgba(
@@ -494,21 +509,18 @@ Item {
                                     Layout.alignment: Qt.AlignHCenter
                                     source: switcher.providerIconSource(dropDelegate.provider)
                                     isMask: true
-                                    color: dropDelegate.selected
-                                        ? Kirigami.Theme.highlightedTextColor
-                                        : Kirigami.Theme.textColor
-                                    opacity: dropDelegate.selected ? 1 : 0.65
+                                    color: Kirigami.Theme.textColor
+                                    opacity: dropDelegate.selected ? 1 : 0.72
                                 }
 
                                 QtControls.Label {
                                     Layout.fillWidth: true
-                                    text: switcher.providerName(dropDelegate.provider)
-                                    color: dropDelegate.selected
-                                        ? Kirigami.Theme.highlightedTextColor
-                                        : Kirigami.Theme.disabledTextColor
+                                    text: dropDelegate.tabLabel
+                                    color: Kirigami.Theme.textColor
+                                    opacity: dropDelegate.selected ? 1 : 0.72
                                     font.family: Kirigami.Theme.smallFont.family
                                     font.pixelSize: Kirigami.Theme.smallFont.pixelSize
-                                    font.bold: dropDelegate.selected
+                                    font.weight: dropDelegate.selected ? Font.DemiBold : Font.Normal
                                     horizontalAlignment: Text.AlignHCenter
                                     elide: Text.ElideRight
                                 }
@@ -634,8 +646,11 @@ Item {
                             }
 
                             QtControls.ToolTip {
-                                visible: dragArea.containsMouse && !chip.dragActive && switcher.canReorder
-                                text: i18n("Click to select · drag to reorder")
+                                visible: dragArea.containsMouse && !chip.dragActive && text.length > 0
+                                text: [
+                                    dropDelegate.entryData && dropDelegate.entryData.account || "",
+                                    switcher.canReorder ? i18n("Click to select · drag to reorder") : ""
+                                ].filter(function(part) { return part.length > 0; }).join("\n")
                                 delay: 700
                             }
                         }

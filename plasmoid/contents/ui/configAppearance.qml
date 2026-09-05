@@ -51,7 +51,7 @@ Kirigami.ScrollablePage {
 
             QtControls.CheckBox {
                 id: showHistory
-                text: i18n("History chart")
+                text: i18n("Usage history")
             }
 
             QtControls.CheckBox {

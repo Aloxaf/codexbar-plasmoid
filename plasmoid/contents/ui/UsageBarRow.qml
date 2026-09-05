@@ -24,11 +24,12 @@ ColumnLayout {
         return accentColor;
     }
 
-    spacing: Kirigami.Units.smallSpacing / 2
+    spacing: Kirigami.Units.smallSpacing
 
     PlasmaComponents3.ToolTip.delay: Qt.styleHints.mousePressAndHoldInterval
     PlasmaComponents3.ToolTip.visible: hoverHandler.hovered && PlasmaComponents3.ToolTip.text !== ""
-    PlasmaComponents3.ToolTip.text: formatResetTime(row.resetsAt)
+    PlasmaComponents3.ToolTip.text: row.resetsAt && Number.isFinite(new Date(row.resetsAt).getTime())
+        ? i18n("Resets at %1", Qt.formatDateTime(new Date(row.resetsAt), Qt.DefaultLocaleLongDate)) : ""
 
     HoverHandler {
         id: hoverHandler
@@ -51,18 +52,13 @@ ColumnLayout {
         const hours = Math.floor((totalSeconds % 86400) / 3600);
         const minutes = Math.floor((totalSeconds % 3600) / 60);
 
-        const parts = [];
         if (days > 0) {
-            parts.push(i18np("%1 day", "%1 days", days));
+            return i18n("Resets in %1d %2h", days, hours);
         }
-        if (hours > 0 || days > 0) {
-            parts.push(i18np("%1 hour", "%1 hours", hours));
+        if (hours > 0) {
+            return i18n("Resets in %1h %2m", hours, minutes);
         }
-        if (days === 0 || minutes > 0) {
-            parts.push(i18np("%1 minute", "%1 minutes", minutes));
-        }
-
-        return i18n("Resets in %1", parts.join(" "));
+        return i18n("Resets in %1m", Math.max(1, minutes));
     }
 
     RowLayout {
@@ -71,7 +67,9 @@ ColumnLayout {
         PlasmaComponents3.Label {
             Layout.fillWidth: true
             text: row.title
-            font.bold: true
+            font.pointSize: Kirigami.Theme.smallFont.pointSize
+            font.weight: Font.Medium
+            opacity: 0.75
             elide: Text.ElideRight
         }
 
@@ -79,7 +77,6 @@ ColumnLayout {
             text: Number.isFinite(Number(row.percentLeft))
                 ? i18n("%1 left", Math.round(Number(row.percentLeft)) + "%")
                 : "—"
-            color: Kirigami.Theme.disabledTextColor
             font: Kirigami.Theme.smallFont
         }
     }
@@ -104,7 +101,7 @@ ColumnLayout {
         Layout.fillWidth: true
         visible: row.resetsAt.length > 0 && formatResetTime(row.resetsAt) !== ""
         text: formatResetTime(row.resetsAt)
-        color: Kirigami.Theme.disabledTextColor
+        opacity: 0.7
         font: Kirigami.Theme.smallFont
         elide: Text.ElideRight
         horizontalAlignment: Text.AlignRight
