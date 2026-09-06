@@ -15,7 +15,7 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 4;
 const HISTORY_DAYS: i64 = 30;
 const LONG_CONTEXT_THRESHOLD: u64 = 272_000;
 
@@ -646,10 +646,9 @@ fn billing_model(display_model: &str, timestamp: &str) -> String {
     }
     let date = timestamp.get(..10).unwrap_or_default();
     if date >= "2026-07-09" {
-        "gpt-5.6-terra".to_string()
+        "gpt-5.6-luna".to_string()
     } else {
-        // The local pricing contract maps both the 2026-06-29 transition and
-        // older review records to gpt-5.4.
+        // 早期审查记录仍按 GPT-5.4 计价。
         "gpt-5.4".to_string()
     }
 }
@@ -919,9 +918,9 @@ fn bucket_cost(bucket: &TokenBucket) -> f64 {
 
 fn price_for(model: &str) -> Option<ModelPrice> {
     let price = match model {
-        // Codex 订阅计费：Astra 无长上下文加价，Fast 为 2.5 倍。
+        // Codex 订阅计费：Astra 启用长上下文加价，Fast 为 2.5 倍。
         // https://help.openai.com/en/articles/20001415-chatgpt-rate-card-enterprise-token-based-pricing
-        "gpt-6-astra" => (10.0, 1.0, 50.0, 2.5, false),
+        "gpt-6-astra" => (10.0, 1.0, 50.0, 2.5, true),
         "gpt-5" => (1.25, 0.125, 10.0, 1.0, false),
         "gpt-5.3-codex-spark" => (1.75, 0.175, 14.0, 1.0, false),
         "gpt-5.6-sol" => (4.0, 0.4, 20.0, 2.5, true),
@@ -1081,13 +1080,13 @@ mod tests {
     }
 
     #[test]
-    fn astra_rollout_cost_uses_codex_rates_without_long_context_surcharge() {
-        // 从日志到每日统计，验证跨过 272K 后不加价且 Fast 按 2.5 倍计费。
+    fn astra_rollout_cost_applies_long_context_surcharge() {
+        // 从日志到每日统计，验证跨过 272K 后加价且 Fast 按 2.5 倍计费。
         for (input, tier, expected) in [
             (272_000, "default", 2.32),
             (272_000, "priority", 5.8),
-            (300_000, "default", 2.6),
-            (300_000, "priority", 6.5),
+            (300_000, "default", 4.95),
+            (300_000, "priority", 12.375),
         ] {
             let temp = TempDir::new().unwrap();
             let usage = TokenUsage {
@@ -1115,12 +1114,37 @@ mod tests {
             assert_eq!(point.total_tokens, (input + 10_000) as i64);
             assert_eq!(point.model_breakdowns[0].model_name, "gpt-6-astra");
             assert!((point.total_cost - expected).abs() < 1e-9, "{input} {tier}");
+        }
+    }
 
-            // 已冻结的历史桶即使标记为 Long，也应按更新后的 Codex 规则计价。
-            let mut cached_day = days.get("2026-09-05").unwrap().clone();
-            cached_day.buckets[0].context = ContextTier::Long;
-            let cached_point = day_cost_point("2026-09-05", &cached_day);
-            assert!((cached_point.total_cost - expected).abs() < 1e-9);
+    #[test]
+    fn auto_review_rollouts_use_date_based_pricing() {
+        // 日期分界前保留 GPT-5.4，分界起按 Luna 计价，展示仍保留原模型名。
+        for (date, expected) in [("2026-07-08", 0.2875), ("2026-07-09", 0.023)] {
+            let temp = TempDir::new().unwrap();
+            let usage = TokenUsage {
+                input_tokens: 100_000,
+                cached_input_tokens: 50_000,
+                output_tokens: 10_000,
+                reasoning_output_tokens: 0,
+                total_tokens: 110_000,
+            };
+            let path = write_rollout(
+                temp.path(),
+                "review.jsonl",
+                &[
+                    serde_json::json!({"timestamp":format!("{date}T10:00:00Z"),"type":"turn_context","payload":{"model":"codex-auto-review"}}),
+                    token_line(&format!("{date}T10:00:01Z"), usage, usage),
+                ],
+            );
+            let day = NaiveDate::parse_from_str(date, "%Y-%m-%d").unwrap();
+            let days = aggregate_events(
+                deduplicated_events(vec![parse_session(&path).unwrap()]),
+                &[day],
+            );
+            let point = day_cost_point(date, days.get(date).unwrap());
+            assert_eq!(point.model_breakdowns[0].model_name, "codex-auto-review");
+            assert!((point.total_cost - expected).abs() < 1e-9);
         }
     }
 
