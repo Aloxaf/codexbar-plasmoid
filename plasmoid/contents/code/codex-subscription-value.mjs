@@ -7,13 +7,11 @@ const RECORD_VERSION = 2;
 const LEGACY_RECORD_VERSION = 1;
 
 /**
- * Record the main Codex account's decreasing Weekly percentage segments for
- * the local calendar day, then return the value summary consumed by QML.
+ * 记录单个 Codex 账号当天的周额度消耗，供账号卡片展示和汇总历史使用。
  */
 export function recordCodexSubscriptionValue({
   accountIdentity,
   weeklyRow,
-  tokenUsage,
   now = new Date(),
   stateHome = defaultStateHome(),
 }) {
@@ -51,10 +49,6 @@ export function recordCodexSubscriptionValue({
     (total, segment) => total + segment.startPercentLeft - segment.endPercentLeft,
     0,
   );
-  const apiValueUSD = numberOrNull(tokenUsage?.sessionCostUSD);
-  const estimatedFullQuotaValueUSD = usedPercentPoints > 0 && apiValueUSD !== null
-    ? apiValueUSD / usedPercentPoints * 100
-    : null;
 
   return {
     dayKey,
@@ -63,37 +57,41 @@ export function recordCodexSubscriptionValue({
     firstPercentLeft: firstSegment.startPercentLeft,
     lastPercentLeft: lastSegment.endPercentLeft,
     usedPercentPoints,
-    apiValueUSD,
-    estimatedFullQuotaValueUSD,
-    currencyCode: tokenUsage?.currencyCode || "USD",
   };
 }
 
-/** 将已有每日额度观测换算为周额度估值；无观测的日期保留空缺，不补写历史。 */
+/** 汇总所有已记录账号的每日额度消耗，以本机总费用换算综合周额度估值。 */
 export function withCodexSubscriptionValueHistory({
-  accountIdentity,
   dailyUsage,
-  subscriptionValue = null,
+  tokenUsage,
+  now = new Date(),
   stateHome = defaultStateHome(),
 }) {
-  const account = clean(accountIdentity);
+  const historyRoot = path.join(stateHome, "codexbar-plasmoid", "codex-usage-history");
+  // 历史账号即使已从配置移除也参与汇总，主账号选择不影响统计口径。
+  const accountDirectories = fs.existsSync(historyRoot)
+    ? fs.readdirSync(historyRoot, { withFileTypes: true })
+      .filter(entry => entry.isDirectory() && /^[a-f0-9]{64}$/.test(entry.name))
+      .map(entry => path.join(historyRoot, entry.name))
+    : [];
+  const todayKey = formatLocalDayKey(new Date(now));
   return dailyUsage.map((day) => {
     let estimatedFullQuotaValueUSD = null;
-    if (day.dayKey === subscriptionValue?.dayKey) {
-      // 今日使用卡片的同一份估值，避免 daily 和 session 费用更新时间不同。
-      estimatedFullQuotaValueUSD = subscriptionValue.estimatedFullQuotaValueUSD;
-    } else if (account) {
-      const record = readExistingRecord(historyPath(stateHome, account, day.dayKey), day.dayKey);
-      const usedPercentPoints = record?.segments.reduce(
+    const usedPercentPoints = accountDirectories.reduce((total, directory) => {
+      const record = readExistingRecord(path.join(directory, `${day.dayKey}.json`), day.dayKey);
+      return total + (record?.segments.reduce(
         (total, segment) => total + segment.startPercentLeft - segment.endPercentLeft,
         0,
-      ) || 0;
-      const costUSD = numberOrNull(day.costUSD);
-      // 补齐日期的全零占位项不代表实际观测到零费用。
-      const hasCostObservation = costUSD > 0 || day.totalTokens > 0 || day.models?.length > 0;
-      if (usedPercentPoints > 0 && costUSD !== null && costUSD >= 0 && hasCostObservation) {
-        estimatedFullQuotaValueUSD = costUSD / usedPercentPoints * 100;
-      }
+      ) || 0);
+    }, 0);
+    // 今日 session 费用更新更及时；历史日的全零占位项不代表实际零费用观测。
+    const isToday = day.dayKey === todayKey;
+    const costUSD = numberOrNull(isToday ? tokenUsage?.sessionCostUSD : day.costUSD);
+    const hasCostObservation = isToday
+      ? costUSD !== null
+      : costUSD > 0 || day.totalTokens > 0 || day.models?.length > 0;
+    if (usedPercentPoints > 0 && costUSD !== null && costUSD >= 0 && hasCostObservation) {
+      estimatedFullQuotaValueUSD = costUSD / usedPercentPoints * 100;
     }
     return { ...day, estimatedFullQuotaValueUSD };
   });

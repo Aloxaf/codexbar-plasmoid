@@ -188,14 +188,14 @@ if [[ "$use_mock" -eq 1 ]] && command -v node >/dev/null 2>&1; then
               const claudeEntries=j.entries.filter(e=>e.provider==="claude" && !e.error);
               if(codexEntries.length<2) process.exit(5);
               if(codexEntries.filter(e=>e.tokenUsage).length!==1) process.exit(6);
-              const valued=codexEntries.find(e=>e.subscriptionValue);
+              const valued=codexEntries.find(e=>e.tokenUsage);
               if(!valued || valued.account!=="mock-codex-second@example.com") process.exit(7);
               if(valued.tokenUsage?.sessionCostUSD!==3.21) process.exit(9);
               if(valued.subscriptionValue.usedPercentPoints!==5) process.exit(10);
-              if(Math.abs(valued.subscriptionValue.estimatedFullQuotaValueUSD-64.2)>1e-9) process.exit(11);
-              // 历史折线与默认账号卡片估值一致，其他账号不领取共享费用估值。
+              if(codexEntries.some(e=>!e.subscriptionValue || e.subscriptionValue.estimatedFullQuotaValueUSD!==undefined)) process.exit(11);
+              // 所有账号均采样额度，共享费用只在默认账号展示。
               const today=valued.dailyUsage.find(day=>day.dayKey===valued.subscriptionValue.dayKey);
-              if(today?.estimatedFullQuotaValueUSD!==valued.subscriptionValue.estimatedFullQuotaValueUSD) process.exit(13);
+              if(Math.abs(today?.estimatedFullQuotaValueUSD-64.2)>1e-9) process.exit(13);
               if(codexEntries.some(entry=>entry!==valued && entry.dailyUsage.some(day=>day.estimatedFullQuotaValueUSD!==undefined))) process.exit(14);
               if(!codexEntries.some(e=>e.limitResetCredits?.nextExpiresAt)) process.exit(12);
               if(claudeEntries.filter(e=>e.tokenUsage?.sessionCostUSD===0.8).length!==1) process.exit(8);

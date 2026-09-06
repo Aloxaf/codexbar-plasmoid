@@ -337,7 +337,9 @@ PlasmaComponents3.Frame {
 
             PlasmaComponents3.Label {
                 Layout.fillWidth: true
-                text: i18n("Cost")
+                text: card.entry && card.entry.provider === "codex"
+                    ? (card.entry.tokenUsage ? i18n("Cost · All accounts") : i18n("Usage"))
+                    : i18n("Cost")
                 font.pointSize: Kirigami.Theme.smallFont.pointSize
                 font.weight: Font.DemiBold
             }
@@ -378,15 +380,6 @@ PlasmaComponents3.Frame {
                     description: i18n("Weekly quota consumed today, based on observed changes in the remaining allowance.")
                 }
 
-                MetricLine {
-                    Layout.fillWidth: true
-                    Layout.preferredWidth: (costGrid.width - costGrid.columnSpacing * (costGrid.columns - 1)) / costGrid.columns
-                    visible: !!(card.entry && card.entry.subscriptionValue)
-                    titleWidth: Kirigami.Units.gridUnit * 3.5
-                    title: i18n("Value")
-                    value: card.subscriptionValueText()
-                    description: i18n("Estimated API-equivalent value of a full weekly quota, extrapolated from today's estimated cost and observed quota consumption.")
-                }
             }
         }
 
@@ -413,7 +406,8 @@ PlasmaComponents3.Frame {
 
                         PlasmaComponents3.Label {
                             Layout.fillWidth: true
-                            text: i18n("Recent usage")
+                            text: card.entry && card.entry.provider === "codex"
+                                ? i18n("Recent usage · All accounts") : i18n("Recent usage")
                             font.pointSize: Kirigami.Theme.smallFont.pointSize
                             font.weight: Font.DemiBold
                         }
@@ -638,15 +632,6 @@ PlasmaComponents3.Frame {
         }
         const digits = Math.abs(value - Math.round(value)) < 0.05 ? 0 : 1;
         return Number(value).toLocaleString(Qt.locale(), "f", digits) + "%";
-    }
-
-    function subscriptionValueText() {
-        const summary = entry ? entry.subscriptionValue : null;
-        if (!summary || summary.estimatedFullQuotaValueUSD === null
-            || summary.estimatedFullQuotaValueUSD === undefined) {
-            return "—";
-        }
-        return money(summary.estimatedFullQuotaValueUSD, summary.currencyCode);
     }
 
     function showLimitResetCredits() {

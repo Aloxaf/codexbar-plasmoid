@@ -807,7 +807,7 @@ function normalizeSnapshot(usagePayload, costPayload) {
       }
     }
     const entry = normalizeProvider(item, cost);
-    if (item === mainCodexItem) {
+    if (normalizedProviderId === "codex" && !item.error) {
       entry.subscriptionValue = null;
       const weeklyRow = entry.rows.find((row) => row.id === "secondary");
       const accountIdentity = rawAccountIdentity(item);
@@ -817,14 +817,8 @@ function normalizeSnapshot(usagePayload, costPayload) {
             entry.subscriptionValue = recordCodexSubscriptionValue({
               accountIdentity,
               weeklyRow,
-              tokenUsage: entry.tokenUsage,
             });
           }
-          entry.dailyUsage = withCodexSubscriptionValueHistory({
-            accountIdentity,
-            dailyUsage: entry.dailyUsage,
-            subscriptionValue: entry.subscriptionValue,
-          });
         } catch {
           // Usage remains useful when the external state directory is unavailable.
         }
@@ -832,6 +826,19 @@ function normalizeSnapshot(usagePayload, costPayload) {
     }
     return entry;
   });
+
+  // 先采样所有账号，再汇总；主账号只决定共享费用图表的展示位置。
+  const codexCostEntry = entries.find((entry) => entry.provider === "codex" && entry.tokenUsage);
+  if (codexCostEntry) {
+    try {
+      codexCostEntry.dailyUsage = withCodexSubscriptionValueHistory({
+        dailyUsage: codexCostEntry.dailyUsage,
+        tokenUsage: codexCostEntry.tokenUsage,
+      });
+    } catch {
+      // 历史文件不可用时仍显示费用与额度。
+    }
+  }
 
   // For each provider, keep only working accounts. If every account failed,
   // retain a single error entry so the user can see why nothing loaded.
