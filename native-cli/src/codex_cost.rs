@@ -918,9 +918,9 @@ fn bucket_cost(bucket: &TokenBucket) -> f64 {
 
 fn price_for(model: &str) -> Option<ModelPrice> {
     let price = match model {
-        // Codex 订阅计费：Astra 启用长上下文加价，Fast 为 2.5 倍。
+        // Codex 订阅计费：Astra 不收长上下文加价，Fast 为 2.5 倍。
         // https://help.openai.com/en/articles/20001415-chatgpt-rate-card-enterprise-token-based-pricing
-        "gpt-6-astra" => (10.0, 1.0, 50.0, 2.5, true),
+        "gpt-6-astra" => (10.0, 1.0, 50.0, 2.5, false),
         "gpt-5" => (1.25, 0.125, 10.0, 1.0, false),
         "gpt-5.3-codex-spark" => (1.75, 0.175, 14.0, 1.0, false),
         "gpt-5.6-sol" => (4.0, 0.4, 20.0, 2.5, true),
@@ -1055,8 +1055,9 @@ mod tests {
             reasoning_output_tokens: 2_000,
             total_tokens: 310_000,
         };
-        // 长上下文倍率与各模型的 Codex Fast 倍率叠加。
+        // 历史长上下文桶按当前规则计价，再叠加各模型的 Codex Fast 倍率。
         for (model, standard_cost, fast_cost) in [
+            ("gpt-6-astra", 2.6, 6.5),
             ("gpt-5.6-sol", 1.98, 4.95),
             ("gpt-5.6-terra", 1.02, 2.55),
             ("gpt-5.6-luna", 0.102, 0.255),
@@ -1080,13 +1081,13 @@ mod tests {
     }
 
     #[test]
-    fn astra_rollout_cost_applies_long_context_surcharge() {
-        // 从日志到每日统计，验证跨过 272K 后加价且 Fast 按 2.5 倍计费。
+    fn astra_rollout_cost_has_no_long_context_surcharge() {
+        // 从日志到每日统计，验证跨过 272K 后仍按基础价格且 Fast 按 2.5 倍计费。
         for (input, tier, expected) in [
             (272_000, "default", 2.32),
             (272_000, "priority", 5.8),
-            (300_000, "default", 4.95),
-            (300_000, "priority", 12.375),
+            (300_000, "default", 2.6),
+            (300_000, "priority", 6.5),
         ] {
             let temp = TempDir::new().unwrap();
             let usage = TokenUsage {
