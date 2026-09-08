@@ -6,14 +6,13 @@ import { buildModelHistory } from "../plasmoid/contents/code/model-history.mjs";
 // 同一模型跨天保持相同位置，重复明细合并，剩余模型与未归属用量合入其他。
 test("keeps global top models stable and accounts for every daily total", () => {
   const result = buildModelHistory([
-    { costUSD: 20, models: [
-      { name: "A", costUSD: 2 }, { name: "A", costUSD: 3 },
-      { name: "B", costUSD: 4 }, { name: "C", costUSD: 3 }, { name: "D", costUSD: 2 },
+    { totalTokens: 20, models: [
+      { name: "A", totalTokens: 2 }, { name: "A", totalTokens: 3 },
+      { name: "B", totalTokens: 4 }, { name: "C", totalTokens: 3 }, { name: "D", totalTokens: 2 },
     ] },
-    { costUSD: 15, models: [{ name: "B", costUSD: 10 }, { name: "C", costUSD: 5 }] },
-    { costUSD: 7 },
+    { totalTokens: 15, models: [{ name: "B", totalTokens: 10 }, { name: "C", totalTokens: 5 }] },
+    { totalTokens: 7 },
   ]);
-  assert.equal(result.usesCost, true);
   assert.deepEqual(result.values, [20, 15, 7]);
   assert.equal(result.maxValue, 20);
   assert.deepEqual(result.series, [
@@ -31,23 +30,32 @@ test("keeps global top models stable and accounts for every daily total", () => 
   }
 });
 
-// 费用图中没有费用明细时，不能以模型 token 冒充费用组成。
-test("leaves unclassified history unstacked and uses cost for the entire series", () => {
+// 价格与 token 排名相反时，柱高和模型顺序仍按 token；无 token 明细的日期保持未归属。
+test("uses tokens for bar heights and model ranking even when costs are available", () => {
   const result = buildModelHistory([
-    { costUSD: 5, totalTokens: 100, models: [{ name: "A", totalTokens: 100 }] },
-    { costUSD: 0, totalTokens: 200, models: [] },
+    { costUSD: 100, totalTokens: 100, models: [
+      { name: "Expensive", costUSD: 99, totalTokens: 20 },
+      { name: "Cheap", costUSD: 1, totalTokens: 80 },
+    ] },
+    { costUSD: 1, totalTokens: 200, models: [] },
   ]);
-  assert.equal(result.usesCost, true);
-  assert.deepEqual(result.values, [5, 0]);
-  assert.deepEqual(result.series, []);
-  assert.deepEqual(result.days.map(day => day.segments), [[], []]);
+  assert.deepEqual(result.values, [100, 200]);
+  assert.equal(result.maxValue, 200);
+  assert.deepEqual(result.series, [
+    { name: "Cheap", other: false }, { name: "Expensive", other: false },
+    { name: "", other: true },
+  ]);
+  assert.deepEqual(result.days[0].segments, [
+    { value: 80, offset: 0 }, { value: 20, offset: 80 }, { value: 0, offset: 100 },
+  ]);
+  assert.equal(result.days[1].unattributed, 200);
 });
 
 // 明细与总量冲突时保留每日柱高，并暴露缩放状态供提示解释。
 test("scales excess model details without changing daily totals", () => {
   const result = buildModelHistory([
-    { costUSD: 10, models: [{ name: "A", costUSD: 12 }, { name: "B", costUSD: 8 }] },
-    { costUSD: 0, models: [{ name: "A", costUSD: 5 }] },
+    { totalTokens: 10, models: [{ name: "A", totalTokens: 12 }, { name: "B", totalTokens: 8 }] },
+    { totalTokens: 0, models: [{ name: "A", totalTokens: 5 }] },
   ]);
   assert.deepEqual(result.days[0], {
     total: 10, segments: [{ value: 6, offset: 0 }, { value: 4, offset: 6 }],
@@ -60,9 +68,9 @@ test("scales excess model details without changing daily totals", () => {
 // 零总量日的异常模型明细不应挤掉实际有用量的模型，也不应生成空图例。
 test("ranks models by their normalized visible usage", () => {
   const result = buildModelHistory([
-    { costUSD: 0, models: [{ name: "Phantom", costUSD: 1000 }] },
-    { costUSD: 6, models: [
-      { name: "A", costUSD: 3 }, { name: "B", costUSD: 2 }, { name: "C", costUSD: 1 },
+    { totalTokens: 0, models: [{ name: "Phantom", totalTokens: 1000 }] },
+    { totalTokens: 6, models: [
+      { name: "A", totalTokens: 3 }, { name: "B", totalTokens: 2 }, { name: "C", totalTokens: 1 },
     ] },
   ]);
   assert.deepEqual(result.series, [
@@ -72,15 +80,14 @@ test("ranks models by their normalized visible usage", () => {
   assert.deepEqual(result.days[1].segments.map(segment => segment.value), [3, 2, 1]);
 });
 
-// 全期无费用时切换 token，零日不生成可见分段；真实 Other 模型与兜底项可区分。
-test("falls back to tokens and distinguishes a model named Other", () => {
+// 零日不生成可见分段；真实 Other 模型与兜底项可区分。
+test("distinguishes a model named Other and handles empty history", () => {
   const result = buildModelHistory([
     { totalTokens: 100, models: [{ name: "Other", totalTokens: 80 }] },
     { totalTokens: 0, models: [] },
   ]);
-  assert.equal(result.usesCost, false);
   assert.deepEqual(result.series, [{ name: "Other", other: false }, { name: "", other: true }]);
   assert.deepEqual(result.days[0].segments, [{ value: 80, offset: 0 }, { value: 20, offset: 80 }]);
   assert.deepEqual(result.days[1].segments, [{ value: 0, offset: 0 }, { value: 0, offset: 0 }]);
-  assert.deepEqual(buildModelHistory([]), { usesCost: false, values: [], maxValue: 0, series: [], days: [] });
+  assert.deepEqual(buildModelHistory([]), { values: [], maxValue: 0, series: [], days: [] });
 });

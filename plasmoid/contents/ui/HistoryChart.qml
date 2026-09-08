@@ -11,8 +11,8 @@ Item {
     property color accentColor: Kirigami.Theme.highlightColor
 
     readonly property var history: ModelHistory.buildModelHistory(points || [])
-    readonly property bool usesCost: history.usesCost
-    readonly property string unitLabel: usesCost ? i18n("USD") : i18n("tokens")
+    readonly property bool hasCosts: points.some(point => Number(point.costUSD) > 0 && Number.isFinite(Number(point.costUSD)))
+    readonly property string unitLabel: i18n("tokens")
     readonly property real maxValue: history.maxValue
     readonly property var weeklyValues: (points || []).map(function(point) {
         const value = point.estimatedFullQuotaValueUSD;
@@ -69,14 +69,13 @@ Item {
                         : chart.formatShortDate(point.dayKey)
                     readonly property string costText: "USD " + Number(point.costUSD || 0).toLocaleString(Qt.locale(), "f", point.costUSD > 0 && point.costUSD < 1 ? 4 : 2)
                     readonly property string tokensText: chart.formatTokenCount(point.totalTokens)
-                    readonly property bool showTokens: !chart.usesCost || Number(point.totalTokens) > 0
                     readonly property var models: point.models || []
                     readonly property bool hasWeeklyEstimate: point.estimatedFullQuotaValueUSD !== null
                         && point.estimatedFullQuotaValueUSD !== undefined
                         && Number.isFinite(Number(point.estimatedFullQuotaValueUSD))
                     visible: dayHover.hovered
                     delay: 250
-                    text: dayTitle + (chart.usesCost ? "\n" + costText : "") + (showTokens ? "\n" + i18n("%1 tokens", tokensText) : "")
+                    text: dayTitle + (chart.hasCosts ? "\n" + costText : "") + "\n" + i18n("%1 tokens", tokensText)
                         + (hasWeeklyEstimate ? "\n" + i18n("Est. weekly: USD %1", Number(point.estimatedFullQuotaValueUSD).toLocaleString(Qt.locale(), "f", 2)) : "")
 
                     contentItem: ColumnLayout {
@@ -93,7 +92,7 @@ Item {
 
                         RowLayout {
                             Layout.fillWidth: true
-                            visible: chart.usesCost
+                            visible: chart.hasCosts
                             PlasmaComponents3.Label {
                                 Layout.fillWidth: true
                                 text: i18n("Cost")
@@ -110,7 +109,6 @@ Item {
 
                         RowLayout {
                             Layout.fillWidth: true
-                            visible: dayTooltip.showTokens
                             PlasmaComponents3.Label {
                                 Layout.fillWidth: true
                                 text: i18n("Tokens")
@@ -195,7 +193,7 @@ Item {
                             }
 
                             ColumnLayout {
-                                visible: chart.usesCost
+                                visible: chart.hasCosts
                                 spacing: Kirigami.Units.smallSpacing
                                 PlasmaComponents3.Label {
                                     Layout.alignment: Qt.AlignRight
@@ -215,7 +213,6 @@ Item {
                             }
 
                             ColumnLayout {
-                                visible: dayTooltip.showTokens
                                 spacing: Kirigami.Units.smallSpacing
                                 PlasmaComponents3.Label {
                                     Layout.alignment: Qt.AlignRight

@@ -1,14 +1,12 @@
-/** 将每日用量转换为全期固定的前三模型及其他分段，所有分段共用费用或 token 单位。 */
+/** 将每日用量转换为全期固定的前三模型及其他分段，所有分段统一使用 token 单位。 */
 export function buildModelHistory(points) {
-  const usesCost = points.some(point => Number(point.costUSD) > 0 && Number.isFinite(Number(point.costUSD)));
-  const metric = usesCost ? "costUSD" : "totalTokens";
   const totals = new Map();
   const days = points.map(point => {
-    const rawTotal = Number(point[metric]);
+    const rawTotal = Number(point.totalTokens);
     const total = Number.isFinite(rawTotal) && rawTotal > 0 ? rawTotal : 0;
     const models = new Map();
     for (const model of point.models || []) {
-      const value = Number(model[metric]);
+      const value = Number(model.totalTokens);
       if (Number.isFinite(value) && value > 0) {
         models.set(model.name, (models.get(model.name) || 0) + value);
       }
@@ -39,7 +37,6 @@ export function buildModelHistory(points) {
     series.push({ name: "", other: true });
   }
   return {
-    usesCost,
     values,
     maxValue,
     series,
