@@ -16,12 +16,12 @@ test("keeps global top models stable and accounts for every daily total", () => 
   assert.deepEqual(result.values, [20, 15, 7]);
   assert.equal(result.maxValue, 20);
   assert.deepEqual(result.series, [
-    { name: "B", other: false }, { name: "C", other: false },
-    { name: "A", other: false }, { name: "", other: true },
+    { name: "A", other: false }, { name: "B", other: false },
+    { name: "C", other: false }, { name: "", other: true },
   ]);
   assert.deepEqual(result.days[0].segments, [
-    { value: 4, offset: 0 }, { value: 3, offset: 4 },
-    { value: 5, offset: 7 }, { value: 8, offset: 12 },
+    { value: 5, offset: 0 }, { value: 4, offset: 5 },
+    { value: 3, offset: 9 }, { value: 8, offset: 12 },
   ]);
   assert.equal(result.days[0].unattributed, 6);
   assert.equal(result.days[2].unattributed, 7);
@@ -30,7 +30,7 @@ test("keeps global top models stable and accounts for every daily total", () => 
   }
 });
 
-// 价格与 token 排名相反时，柱高和模型顺序仍按 token；无 token 明细的日期保持未归属。
+// 价格与 token 排名相反时，柱高仍按 token；无 token 明细的日期保持未归属。
 test("uses tokens for bar heights and model ranking even when costs are available", () => {
   const result = buildModelHistory([
     { costUSD: 100, totalTokens: 100, models: [
@@ -49,6 +49,17 @@ test("uses tokens for bar heights and model ranking even when costs are availabl
     { value: 80, offset: 0 }, { value: 20, offset: 80 }, { value: 0, offset: 100 },
   ]);
   assert.equal(result.days[1].unattributed, 200);
+});
+
+// 模型用量排名反转或输入顺序变化时，色块和图例仍按名称排列。
+test("keeps model order when relative usage changes", () => {
+  for (const models of [
+    [{ name: "B", totalTokens: 80 }, { name: "A", totalTokens: 20 }],
+    [{ name: "A", totalTokens: 80 }, { name: "B", totalTokens: 20 }],
+  ]) {
+    const result = buildModelHistory([{ totalTokens: 100, models }]);
+    assert.deepEqual(result.series, [{ name: "A", other: false }, { name: "B", other: false }]);
+  }
 });
 
 // 明细与总量冲突时保留每日柱高，并暴露缩放状态供提示解释。

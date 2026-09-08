@@ -29,8 +29,10 @@ export function buildModelHistory(points) {
   const values = days.map(day => day.total);
   const maxValue = values.reduce((max, value) => Math.max(max, value), 0);
   const series = Array.from(totals.entries())
-    .sort((a, b) => b[1] - a[1])
+    .sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0]))
     .slice(0, 3)
+    // 入选模型按名称排列，避免相对用量变化导致色块与图例换位。
+    .sort((a, b) => a[0].localeCompare(b[0]))
     .map(([name]) => ({ name, other: false }));
   if (series.length && days.some(day => day.unattributed > 0
     || Array.from(day.models).some(([name, value]) => value > 0 && !series.some(item => item.name === name)))) {
