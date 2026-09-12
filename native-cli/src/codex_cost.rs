@@ -15,7 +15,7 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
-const CACHE_VERSION: u32 = 4;
+const CACHE_VERSION: u32 = 5;
 const HISTORY_DAYS: i64 = 30;
 const LONG_CONTEXT_THRESHOLD: u64 = 272_000;
 
@@ -144,13 +144,24 @@ struct UsageEvent {
     billing_model: String,
     speed: EventSpeed,
     usage: TokenUsage,
+    turn_id: Option<String>,
+    total: Option<TokenUsage>,
+    turn_started_at: Option<DateTime<Utc>>,
+    timestamp_rewritten: bool,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Hash)]
-struct EventKey {
-    timestamp: String,
-    billing_model: String,
-    usage: TokenUsage,
+enum EventKey {
+    Turn {
+        turn_id: String,
+        total: TokenUsage,
+        usage: TokenUsage,
+    },
+    Legacy {
+        timestamp: String,
+        billing_model: String,
+        usage: TokenUsage,
+    },
 }
 
 #[derive(Default)]
@@ -158,7 +169,6 @@ struct SessionMetadata {
     session_id: Option<String>,
     parent_id: Option<String>,
     forked_at: Option<DateTime<Utc>>,
-    fork_hint: bool,
 }
 
 struct ParsedSession {
@@ -258,15 +268,40 @@ fn build_snapshot(
 
 fn codex_roots(home: &Path) -> Vec<PathBuf> {
     let raw = env::var("CODEX_HOME").unwrap_or_default();
-    let mut roots = if raw.trim().is_empty() {
-        vec![home.join(".codex")]
-    } else {
+    let config_home = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".config"));
+    configured_codex_roots(home, &raw, &config_home.join("codexbar/config.json"))
+}
+
+fn configured_codex_roots(home: &Path, raw: &str, config_path: &Path) -> Vec<PathBuf> {
+    let mut roots = vec![home.join(".codex")];
+    roots.extend(
         raw.split(',')
             .map(str::trim)
             .filter(|value| !value.is_empty())
-            .map(|value| expand_home(value, home))
-            .collect::<Vec<_>>()
-    };
+            .map(|value| expand_home(value, home)),
+    );
+    if let Some(config) = fs::read(config_path)
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+    {
+        for provider in config["providers"].as_array().into_iter().flatten() {
+            if provider["id"].as_str() != Some("codex") {
+                continue;
+            }
+            roots.extend(
+                provider["codexProfileHomePaths"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(|value| expand_home(value, home)),
+            );
+        }
+    }
     roots.sort();
     roots.dedup();
     roots
@@ -400,6 +435,8 @@ fn parse_session(path: &Path) -> Result<ParsedSession> {
     let mut current_model: Option<String> = None;
     let mut current_speed = EventSpeed::Unknown;
     let mut previous_total: Option<TokenUsage> = None;
+    let mut current_turn: Option<String> = None;
+    let mut turn_started_at = None;
 
     loop {
         buffer.clear();
@@ -435,23 +472,40 @@ fn parse_session(path: &Path) -> Result<ParsedSession> {
                     .forked_at
                     .or_else(|| timestamp_from_value(value.get("timestamp")))
                     .or_else(|| timestamp_from_value(payload.get("timestamp")));
-                metadata.fork_hint |= metadata.parent_id.is_some();
             }
             continue;
         }
 
-        if buffer
-            .windows(b"thread_spawn".len())
-            .any(|part| part == b"thread_spawn")
+        if payload
+            .and_then(|payload| payload.get("type"))
+            .and_then(Value::as_str)
+            == Some("task_started")
         {
-            metadata.fork_hint = true;
-            metadata.parent_id = metadata
-                .parent_id
-                .take()
-                .or_else(|| recursive_string(&value, "parent_thread_id"));
+            if let Some(id) = payload
+                .and_then(|payload| payload.get("turn_id"))
+                .and_then(Value::as_str)
+                .filter(|id| !id.starts_with("rollout-"))
+            {
+                current_turn = Some(id.to_string());
+                turn_started_at = payload
+                    .and_then(|payload| payload.get("started_at"))
+                    .and_then(Value::as_i64)
+                    .and_then(|seconds| DateTime::from_timestamp(seconds, 0));
+            }
+            // 归档重建的 rollout-N 不是新 turn，不能覆盖前面的真实 turn_context。
+            continue;
         }
 
         if event_type == "turn_context" {
+            if let Some(id) = payload
+                .and_then(|payload| payload.get("turn_id"))
+                .and_then(Value::as_str)
+            {
+                if current_turn.as_deref() != Some(id) {
+                    current_turn = Some(id.to_string());
+                    turn_started_at = None;
+                }
+            }
             if let Some(payload) = payload.and_then(model_from_object) {
                 current_model = Some(payload);
             }
@@ -538,6 +592,20 @@ fn parse_session(path: &Path) -> Result<ParsedSession> {
             billing_model,
             speed: current_speed,
             usage,
+            turn_id: current_turn.clone(),
+            total,
+            turn_started_at,
+            // 归档会把后续真实使用的外层时间也重写成 session_meta 时间。
+            timestamp_rewritten: metadata.forked_at == Some(timestamp.with_timezone(&Utc))
+                || turn_started_at.is_some_and(|started| timestamp.with_timezone(&Utc) < started)
+                || (metadata.parent_id.is_some()
+                    && turn_started_at
+                        .zip(metadata.forked_at)
+                        .is_some_and(|(started, forked)| {
+                            // fork 前开始的 turn 属于祖先；副本也可能在 fork 后逐毫秒写入。
+                            started.timestamp() < forked.timestamp()
+                                && timestamp.with_timezone(&Utc) >= forked
+                        })),
         });
     }
 
@@ -550,7 +618,7 @@ fn contains_any_marker(buffer: &[u8]) -> bool {
         b"\"turn_context\"".as_slice(),
         b"\"thread_settings_applied\"".as_slice(),
         b"\"token_count\"".as_slice(),
-        b"thread_spawn".as_slice(),
+        b"\"task_started\"".as_slice(),
     ]
     .iter()
     .any(|needle| buffer.windows(needle.len()).any(|part| part == *needle))
@@ -653,99 +721,101 @@ fn billing_model(display_model: &str, timestamp: &str) -> String {
     }
 }
 
-fn deduplicated_events(mut sessions: Vec<ParsedSession>) -> Vec<UsageEvent> {
-    let by_session_id = sessions
-        .iter()
-        .enumerate()
-        .filter_map(|(index, session)| {
-            session
-                .metadata
-                .session_id
-                .as_ref()
-                .map(|id| (id.clone(), index))
-        })
-        .collect::<HashMap<_, _>>();
-
-    for index in 0..sessions.len() {
-        if !sessions[index].metadata.fork_hint {
-            continue;
+fn deduplicated_events(sessions: Vec<ParsedSession>) -> Vec<UsageEvent> {
+    let mut by_session_id = HashMap::<&str, Vec<&ParsedSession>>::new();
+    let mut turn_starts = HashMap::<String, DateTime<Utc>>::new();
+    for session in &sessions {
+        if let Some(id) = session.metadata.session_id.as_deref() {
+            by_session_id.entry(id).or_default().push(session);
         }
-        let parent_prefix = sessions[index]
-            .metadata
-            .parent_id
-            .as_ref()
-            .and_then(|parent_id| by_session_id.get(parent_id))
-            .map(|parent_index| {
-                let forked_at = sessions[index].metadata.forked_at;
-                sessions[*parent_index]
-                    .events
-                    .iter()
-                    .filter(|event| forked_at.is_none_or(|forked_at| event.timestamp <= forked_at))
-                    .map(|event| event.usage)
-                    .collect::<Vec<_>>()
-            });
-
-        let matched = parent_prefix
-            .as_ref()
-            .map(|prefix| {
-                sessions[index]
-                    .events
-                    .iter()
-                    .zip(prefix)
-                    .take_while(|(event, usage)| event.usage == **usage)
-                    .count()
-            })
-            .unwrap_or(0);
-        if matched > 0 {
-            sessions[index].events.drain(..matched);
-        } else {
-            remove_dense_replay_prefix(&mut sessions[index].events);
+        for event in &session.events {
+            if let (Some(id), Some(started)) = (&event.turn_id, event.turn_started_at) {
+                turn_starts
+                    .entry(id.clone())
+                    .and_modify(|existing| *existing = (*existing).min(started))
+                    .or_insert(started);
+            }
         }
     }
-
+    // 无 turn 身份的旧日志仍可匹配已知父前缀。父事件始终不变，且同 id 的分段日志全部参与。
+    let inherited_prefixes = sessions
+        .iter()
+        .map(|session| {
+            session
+                .metadata
+                .parent_id
+                .as_deref()
+                .and_then(|id| by_session_id.get(id))
+                .into_iter()
+                .flatten()
+                .map(|parent| {
+                    session
+                        .events
+                        .iter()
+                        .zip(parent.events.iter().filter(|event| {
+                            session
+                                .metadata
+                                .forked_at
+                                .is_none_or(|forked| event.timestamp <= forked)
+                        }))
+                        .take_while(|(child, parent)| child.usage == parent.usage)
+                        .count()
+                })
+                .max()
+                .unwrap_or(0)
+        })
+        .collect::<Vec<_>>();
+    drop(by_session_id);
     let mut unique = HashMap::<EventKey, UsageEvent>::new();
-    for event in sessions.into_iter().flat_map(|session| session.events) {
-        let key = EventKey {
-            timestamp: event.timestamp_raw.clone(),
-            billing_model: event.billing_model.clone(),
-            usage: event.usage,
-        };
-        match unique.get(&key) {
-            Some(existing)
-                if existing.speed.dedupe_rank() > event.speed.dedupe_rank()
-                    || (existing.speed.dedupe_rank() == event.speed.dedupe_rank()
-                        && existing.display_model == "codex-auto-review") => {}
-            _ => {
-                unique.insert(key, event);
+    for (session, inherited) in sessions.into_iter().zip(inherited_prefixes) {
+        for (index, mut event) in session.events.into_iter().enumerate() {
+            let key = if let (Some(id), Some(total)) = (&event.turn_id, event.total) {
+                // 重放会改写外层时间，但真实 turn id 与累计 usage 不变。
+                EventKey::Turn {
+                    turn_id: id.clone(),
+                    total,
+                    usage: event.usage,
+                }
+            } else {
+                if event.turn_id.is_none() && index < inherited {
+                    continue;
+                }
+                EventKey::Legacy {
+                    timestamp: event.timestamp_raw.clone(),
+                    billing_model: event.billing_model.clone(),
+                    usage: event.usage,
+                }
+            };
+            if event.timestamp_rewritten {
+                if let Some(started) = event.turn_id.as_ref().and_then(|id| turn_starts.get(id)) {
+                    // 原始副本不存在时只剩 turn 的内部起始时间；不能把所有 turn 都计入 fork 当日。
+                    event.timestamp = *started;
+                    event.billing_model =
+                        billing_model(&event.display_model, &started.to_rfc3339());
+                }
+            }
+            match unique.get(&key) {
+                Some(existing)
+                    if (
+                        !existing.timestamp_rewritten,
+                        existing.speed.dedupe_rank(),
+                        existing.display_model == "codex-auto-review",
+                        std::cmp::Reverse(existing.timestamp),
+                        existing.display_model.as_str(),
+                    ) >= (
+                        !event.timestamp_rewritten,
+                        event.speed.dedupe_rank(),
+                        event.display_model == "codex-auto-review",
+                        std::cmp::Reverse(event.timestamp),
+                        event.display_model.as_str(),
+                    ) => {}
+                _ => {
+                    unique.insert(key, event);
+                }
             }
         }
     }
     unique.into_values().collect()
-}
-
-fn remove_dense_replay_prefix(events: &mut Vec<UsageEvent>) {
-    if events.len() < 2 {
-        return;
-    }
-    let first_gap = events[1]
-        .timestamp
-        .signed_duration_since(events[0].timestamp)
-        .num_milliseconds();
-    if !(0..=1_000).contains(&first_gap) {
-        return;
-    }
-    let mut end = 2;
-    while end < events.len() {
-        let gap = events[end]
-            .timestamp
-            .signed_duration_since(events[end - 1].timestamp)
-            .num_milliseconds();
-        if !(0..=1_000).contains(&gap) {
-            break;
-        }
-        end += 1;
-    }
-    events.drain(..end);
 }
 
 fn aggregate_events(
@@ -923,7 +993,7 @@ fn price_for(model: &str) -> Option<ModelPrice> {
         "gpt-6-astra" => (10.0, 1.0, 50.0, 2.5, false),
         "gpt-5" => (1.25, 0.125, 10.0, 1.0, false),
         "gpt-5.3-codex-spark" => (1.75, 0.175, 14.0, 1.0, false),
-        "gpt-5.6-sol" => (4.0, 0.4, 20.0, 2.5, true),
+        "gpt-5.6-sol" => (4.0, 0.4, 20.0, 2.5, false),
         "gpt-5.6-terra" => (2.0, 0.2, 12.0, 2.5, true),
         "gpt-5.6-luna" => (0.2, 0.02, 1.2, 2.5, true),
         "gpt-5.5" => (5.0, 0.5, 30.0, 2.5, true),
@@ -1058,7 +1128,7 @@ mod tests {
         // 历史长上下文桶按当前规则计价，再叠加各模型的 Codex Fast 倍率。
         for (model, standard_cost, fast_cost) in [
             ("gpt-6-astra", 2.6, 6.5),
-            ("gpt-5.6-sol", 1.98, 4.95),
+            ("gpt-5.6-sol", 1.04, 2.6),
             ("gpt-5.6-terra", 1.02, 2.55),
             ("gpt-5.6-luna", 0.102, 0.255),
             ("gpt-5.5", 2.55, 6.375),
@@ -1075,7 +1145,10 @@ mod tests {
                 speed: SpeedTier::Fast,
                 ..standard.clone()
             };
-            assert!((bucket_cost(&standard) - standard_cost).abs() < 1e-9, "{model}");
+            assert!(
+                (bucket_cost(&standard) - standard_cost).abs() < 1e-9,
+                "{model}"
+            );
             assert!((bucket_cost(&fast) - fast_cost).abs() < 1e-9, "{model}");
         }
     }
@@ -1114,6 +1187,44 @@ mod tests {
             let point = day_cost_point("2026-09-05", days.get("2026-09-05").unwrap());
             assert_eq!(point.total_tokens, (input + 10_000) as i64);
             assert_eq!(point.model_breakdowns[0].model_name, "gpt-6-astra");
+            assert!((point.total_cost - expected).abs() < 1e-9, "{input} {tier}");
+        }
+    }
+
+    #[test]
+    fn sol_rollout_cost_has_no_long_context_surcharge() {
+        // 从日志到每日统计，验证跨过 272K 后仍按基础价格且 Fast 按 2.5 倍计费。
+        for (input, tier, expected) in [
+            (272_000, "default", 0.928),
+            (272_000, "priority", 2.32),
+            (300_000, "default", 1.04),
+            (300_000, "priority", 2.6),
+        ] {
+            let temp = TempDir::new().unwrap();
+            let usage = TokenUsage {
+                input_tokens: input,
+                cached_input_tokens: 100_000,
+                output_tokens: 10_000,
+                reasoning_output_tokens: 2_000,
+                total_tokens: input + 10_000,
+            };
+            let path = write_rollout(
+                temp.path(),
+                "rollout-2026-09-05T10-00-00-sol.jsonl",
+                &[
+                    serde_json::json!({"timestamp":"2026-09-05T10:00:00Z","type":"turn_context","payload":{"model":"gpt-5.6-sol"}}),
+                    serde_json::json!({"timestamp":"2026-09-05T10:00:00Z","type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"service_tier":tier}}}),
+                    token_line("2026-09-05T10:00:01Z", usage, usage),
+                ],
+            );
+            let day = NaiveDate::from_ymd_opt(2026, 9, 5).unwrap();
+            let days = aggregate_events(
+                deduplicated_events(vec![parse_session(&path).unwrap()]),
+                &[day],
+            );
+            let point = day_cost_point("2026-09-05", days.get("2026-09-05").unwrap());
+            assert_eq!(point.total_tokens, (input + 10_000) as i64);
+            assert_eq!(point.model_breakdowns[0].model_name, "gpt-5.6-sol");
             assert!((point.total_cost - expected).abs() < 1e-9, "{input} {tier}");
         }
     }
@@ -1273,24 +1384,361 @@ mod tests {
     }
 
     #[test]
-    fn dense_replay_fallback_does_not_drop_out_of_order_events() {
-        let usage = TokenUsage {
-            input_tokens: 1,
-            total_tokens: 1,
+    fn archived_turns_keep_own_usage_and_deduplicate_inherited_history() {
+        // 真实归档会把继承历史和 fork 后数日的自身使用都压成同一外层时间。
+        let temp = TempDir::new().unwrap();
+        let root = temp.path();
+        let usage = |tokens| TokenUsage {
+            input_tokens: tokens,
+            total_tokens: tokens,
             ..TokenUsage::default()
         };
-        let event = |timestamp: &str| UsageEvent {
-            timestamp_raw: timestamp.to_string(),
-            timestamp: DateTime::parse_from_rfc3339(timestamp)
-                .unwrap()
-                .with_timezone(&Utc),
-            display_model: "gpt-5".to_string(),
-            billing_model: "gpt-5".to_string(),
-            speed: EventSpeed::Unknown,
-            usage,
+        let turn = |id: &str, started: &str, outer: &str, tokens, total| {
+            vec![
+                serde_json::json!({"timestamp":outer,"type":"event_msg","payload":{"type":"task_started","turn_id":id,"started_at":utc_now(started).timestamp()}}),
+                serde_json::json!({"timestamp":outer,"type":"turn_context","payload":{"turn_id":id,"model":"gpt-5.6-sol"}}),
+                token_line(outer, usage(tokens), usage(total)),
+            ]
         };
-        let mut events = vec![event("2026-08-25T10:00:01Z"), event("2026-08-25T10:00:00Z")];
-        remove_dense_replay_prefix(&mut events);
-        assert_eq!(events.len(), 2);
+        let meta = |id: &str, parent: Option<&str>, at: &str| serde_json::json!({"timestamp":at,"type":"session_meta","payload":{"id":id,"forked_from_id":parent}});
+        let mut parent = vec![meta("parent", None, "2026-08-23T09:00:00Z")];
+        parent.extend(turn(
+            "original-turn",
+            "2026-08-23T10:00:00Z",
+            "2026-08-23T10:01:00Z",
+            100,
+            100,
+        ));
+        let parent_path = write_rollout(root, "rollout-2026-08-23-parent.jsonl", &parent);
+
+        let mut child = vec![meta("child", Some("parent"), "2026-08-24T10:00:00Z")];
+        child.extend(turn(
+            "original-turn",
+            "2026-08-23T10:00:00Z",
+            "2026-08-24T10:00:00Z",
+            100,
+            100,
+        ));
+        child[3]["timestamp"] = Value::from("2026-08-24T10:00:00.001Z");
+        // 重建插入的 synthetic turn 不能覆盖真实 context。
+        child.push(serde_json::json!({"timestamp":"2026-08-24T10:00:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"rollout-2","started_at":utc_now("2026-08-24T10:00:00Z").timestamp()}}));
+        child.push(token_line("2026-08-24T10:00:00Z", usage(100), usage(100)));
+        child.extend(turn(
+            "child-turn",
+            "2026-08-24T10:00:00Z",
+            "2026-08-24T10:00:00Z",
+            200,
+            300,
+        ));
+        child.extend(turn(
+            "later-child-turn",
+            "2026-08-25T10:00:00Z",
+            "2026-08-24T10:00:00Z",
+            300,
+            600,
+        ));
+        let child_path = write_rollout(root, "rollout-2026-08-24-child.jsonl", &child);
+
+        let mut grandchild = child.clone();
+        grandchild[0] = meta("grandchild", Some("child"), "2026-08-26T10:00:00Z");
+        for line in &mut grandchild[1..] {
+            line["timestamp"] = Value::from("2026-08-26T10:00:00Z");
+        }
+        grandchild.extend(turn(
+            "grandchild-turn",
+            "2026-08-26T10:00:00Z",
+            "2026-08-26T10:00:00Z",
+            400,
+            1000,
+        ));
+        let grandchild_path =
+            write_rollout(root, "rollout-2026-08-26-grandchild.jsonl", &grandchild);
+
+        // 相同 session id 的恢复分段有独立 turn，不能只取最后一个文件。
+        let mut resumed = vec![meta("parent", None, "2026-08-27T10:00:00Z")];
+        resumed.extend(turn(
+            "resumed-turn",
+            "2026-08-27T10:00:00Z",
+            "2026-08-27T10:00:01Z",
+            500,
+            500,
+        ));
+        let resumed_path = write_rollout(root, "rollout-2026-08-27-parent-resumed.jsonl", &resumed);
+        for paths in [
+            vec![&parent_path, &child_path, &grandchild_path, &resumed_path],
+            vec![&grandchild_path, &resumed_path, &child_path, &parent_path],
+            vec![&grandchild_path, &resumed_path],
+        ] {
+            let events = deduplicated_events(
+                paths
+                    .into_iter()
+                    .map(|path| parse_session(path).unwrap())
+                    .collect(),
+            );
+            assert_eq!(events.len(), 5);
+            assert_eq!(
+                events
+                    .iter()
+                    .map(|event| event.usage.total_tokens)
+                    .sum::<u64>(),
+                1500
+            );
+            let later = events
+                .iter()
+                .find(|event| event.turn_id.as_deref() == Some("later-child-turn"))
+                .unwrap();
+            assert_eq!(
+                later.timestamp,
+                utc_now("2026-08-25T10:00:00Z").with_timezone(&Utc)
+            );
+        }
+        let events = deduplicated_events(vec![
+            parse_session(&child_path).unwrap(),
+            parse_session(&parent_path).unwrap(),
+        ]);
+        let original = events
+            .iter()
+            .find(|event| event.turn_id.as_deref() == Some("original-turn"))
+            .unwrap();
+        assert_eq!(
+            original.timestamp,
+            utc_now("2026-08-23T10:01:00Z").with_timezone(&Utc)
+        );
+
+        // 归档移动既不改变身份，也不改变缺失父文件时能恢复的使用。
+        let archive = root.join("archived_sessions");
+        fs::create_dir(&archive).unwrap();
+        fs::rename(&child_path, archive.join(child_path.file_name().unwrap())).unwrap();
+        let files = discover_rollouts(
+            &[root.to_path_buf()],
+            NaiveDate::from_ymd_opt(2026, 8, 23).unwrap(),
+            &Local,
+        )
+        .unwrap();
+        assert_eq!(
+            deduplicated_events(
+                files
+                    .iter()
+                    .map(|path| parse_session(path).unwrap())
+                    .collect()
+            )
+            .len(),
+            5
+        );
+    }
+
+    #[test]
+    fn legacy_parent_prefixes_are_immutable_and_dense_own_events_survive() {
+        // 无 turn id 的旧日志使用已证明相同的父前缀；不能把密集自身调用当成重放。
+        let temp = TempDir::new().unwrap();
+        let mut paths = Vec::new();
+        for (id, parent, tokens) in [
+            ("a", None, vec![10]),
+            ("b", Some("a"), vec![10, 20]),
+            ("c", Some("b"), vec![10, 20, 30]),
+        ] {
+            let mut lines = vec![
+                serde_json::json!({"timestamp":"2026-08-25T10:00:00Z","type":"session_meta","payload":{"id":id,"forked_from_id":parent}}),
+            ];
+            let mut total = 0;
+            for count in tokens {
+                total += count;
+                lines.push(token_line(
+                    "2026-08-25T10:00:00Z",
+                    TokenUsage {
+                        input_tokens: count,
+                        total_tokens: count,
+                        ..TokenUsage::default()
+                    },
+                    TokenUsage {
+                        input_tokens: total,
+                        total_tokens: total,
+                        ..TokenUsage::default()
+                    },
+                ));
+            }
+            paths.push(write_rollout(
+                temp.path(),
+                &format!("rollout-2026-08-25-{id}.jsonl"),
+                &lines,
+            ));
+        }
+        for paths in [paths.clone(), paths.into_iter().rev().collect()] {
+            let events = deduplicated_events(
+                paths
+                    .iter()
+                    .map(|path| parse_session(path).unwrap())
+                    .collect(),
+            );
+            assert_eq!(
+                events
+                    .iter()
+                    .map(|event| event.usage.total_tokens)
+                    .sum::<u64>(),
+                60
+            );
+        }
+    }
+
+    #[test]
+    fn configured_profiles_extend_default_and_environment_roots() {
+        // XDG 配置由调用方定位；配置中的其他 provider 和空路径不进入 Codex 扫描。
+        let temp = TempDir::new().unwrap();
+        let config = temp.path().join("config.json");
+        fs::write(
+            &config,
+            serde_json::json!({"providers":[
+                {"id":"codex","codexProfileHomePaths":[" ~/.personal ","~/.codex","", "/extra"]},
+                {"id":"claude","codexProfileHomePaths":["/unrelated"]}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let home = Path::new("/user");
+        assert_eq!(
+            configured_codex_roots(home, " ~/.env, /extra ", &config),
+            vec![
+                PathBuf::from("/extra"),
+                home.join(".codex"),
+                home.join(".env"),
+                home.join(".personal")
+            ]
+        );
+        assert_eq!(
+            configured_codex_roots(home, "", &temp.path().join("missing")),
+            vec![home.join(".codex")]
+        );
+    }
+
+    #[test]
+    fn independent_turns_with_identical_counters_are_not_duplicates() {
+        // 两个并发 turn 可以具有相同外层时间和 usage；只有同一真实 turn 的副本才可合并。
+        let temp = TempDir::new().unwrap();
+        let usage = TokenUsage {
+            input_tokens: 100,
+            total_tokens: 100,
+            ..TokenUsage::default()
+        };
+        let mut sessions = Vec::new();
+        for id in ["first", "second"] {
+            let path = write_rollout(
+                temp.path(),
+                &format!("rollout-2026-08-25-{id}.jsonl"),
+                &[
+                    serde_json::json!({"timestamp":"2026-08-25T10:00:00Z","type":"turn_context","payload":{"turn_id":id,"model":"gpt-5"}}),
+                    token_line("2026-08-25T10:00:01Z", usage, usage),
+                ],
+            );
+            sessions.push(parse_session(&path).unwrap());
+        }
+        assert_eq!(
+            deduplicated_events(sessions)
+                .iter()
+                .map(|event| event.usage.total_tokens)
+                .sum::<u64>(),
+            200
+        );
+    }
+
+    #[test]
+    fn changed_roots_and_old_algorithm_versions_rebuild_completed_days() {
+        // 新 profile 与旧算法缓存都必须重扫，不能复用旧 completed-day 总数掩盖变化。
+        let temp = TempDir::new().unwrap();
+        let roots = [temp.path().join("default"), temp.path().join("personal")];
+        for (index, root) in roots.iter().enumerate() {
+            let tokens = (index as u64 + 1) * 100;
+            let usage = TokenUsage {
+                input_tokens: tokens,
+                total_tokens: tokens,
+                ..TokenUsage::default()
+            };
+            write_rollout(
+                root,
+                "rollout-2026-08-24-usage.jsonl",
+                &[token_line("2026-08-24T10:00:01Z", usage, usage)],
+            );
+        }
+        let cache_path = temp.path().join("cache.json");
+        let now = utc_now("2026-08-25T12:00:00Z");
+        build_snapshot(&roots[..1], &cache_path, now).unwrap();
+        build_snapshot(&roots, &cache_path, now).unwrap();
+        let keys = roots
+            .iter()
+            .map(|root| root.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        let mut cache = read_cache(&cache_path, &keys);
+        assert_eq!(
+            cache.days["2026-08-24"]
+                .buckets
+                .iter()
+                .map(|bucket| bucket.usage.total_tokens)
+                .sum::<u64>(),
+            300
+        );
+        cache.version = CACHE_VERSION - 1;
+        cache.days.get_mut("2026-08-24").unwrap().buckets.clear();
+        write_cache(&cache_path, &cache).unwrap();
+        build_snapshot(&roots, &cache_path, now).unwrap();
+        assert_eq!(
+            read_cache(&cache_path, &keys).days["2026-08-24"]
+                .buckets
+                .iter()
+                .map(|bucket| bucket.usage.total_tokens)
+                .sum::<u64>(),
+            300
+        );
+    }
+
+    #[test]
+    fn archived_counter_snapshot_before_turn_identity_is_not_usage() {
+        // 真实归档开头快照的 last 仅有 total_tokens；四个计费分量为零，不是新增请求。
+        let temp = TempDir::new().unwrap();
+        let baseline = TokenUsage {
+            input_tokens: 98_751_339,
+            cached_input_tokens: 96_345_344,
+            output_tokens: 199_064,
+            reasoning_output_tokens: 75_667,
+            total_tokens: 98_950_403,
+        };
+        let usage = TokenUsage {
+            input_tokens: 98_277,
+            output_tokens: 788,
+            reasoning_output_tokens: 105,
+            total_tokens: 99_065,
+            ..TokenUsage::default()
+        };
+        let mut total = baseline;
+        total.add(usage);
+        let mut sessions = Vec::new();
+        for index in 0..27 {
+            let timestamp = format!("2026-08-21T10:{index:02}:00Z");
+            let path = write_rollout(
+                temp.path(),
+                &format!("rollout-2026-08-21-child-{index}.jsonl"),
+                &[
+                    serde_json::json!({"timestamp":timestamp,"type":"session_meta","payload":{"id":format!("child-{index}"),"forked_from_id":"missing-parent"}}),
+                    serde_json::json!({"timestamp":timestamp,"type":"compacted","payload":{"latest_token_usage_record":null}}),
+                    token_line(
+                        &timestamp,
+                        TokenUsage {
+                            total_tokens: 72_866,
+                            ..TokenUsage::default()
+                        },
+                        baseline,
+                    ),
+                    serde_json::json!({"timestamp":timestamp,"type":"event_msg","payload":{"type":"task_started","turn_id":"rollout-2","started_at":utc_now(&timestamp).timestamp()}}),
+                    serde_json::json!({"timestamp":timestamp,"type":"event_msg","payload":{"type":"task_complete","turn_id":"completed-turn","completed_at":utc_now("2026-08-20T16:39:29Z").timestamp()}}),
+                    serde_json::json!({"timestamp":timestamp,"type":"event_msg","payload":{"type":"task_started","turn_id":"inherited-turn","started_at":utc_now("2026-08-20T16:45:01Z").timestamp()}}),
+                    token_line(&timestamp, usage, total),
+                ],
+            );
+            let session = parse_session(&path).unwrap();
+            assert_eq!(session.events.len(), 1);
+            assert_eq!(session.events[0].turn_id.as_deref(), Some("inherited-turn"));
+            sessions.push(session);
+        }
+        let events = deduplicated_events(sessions);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].usage.total_tokens, 99_065);
     }
 }
