@@ -9,6 +9,7 @@ Item {
 
     property var points: []
     property color accentColor: Kirigami.Theme.highlightColor
+    property var colorModelNames: []
 
     readonly property var history: ModelHistory.buildModelHistory(points || [])
     readonly property bool hasCosts: points.some(point => Number(point.costUSD) > 0 && Number.isFinite(Number(point.costUSD)))
@@ -30,9 +31,10 @@ Item {
     readonly property real legendHeight: legend.visible ? legend.implicitHeight + Kirigami.Units.smallSpacing : 0
     // 从服务商强调色派生固定配色，其他用量使用主题灰色。
     readonly property var seriesColors: history.series.map(function(series, index) {
+        const sharedIndex = chart.colorModelNames.indexOf(series.name);
         return series.other
             ? Qt.tint(Kirigami.Theme.backgroundColor, Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.45))
-            : Qt.hsla((chart.accentColor.hslHue + index * 0.19) % 1,
+            : Qt.hsla((chart.accentColor.hslHue + (sharedIndex >= 0 ? sharedIndex : index) * 0.19) % 1,
                 chart.accentColor.hslSaturation, chart.accentColor.hslLightness, 1);
     })
 

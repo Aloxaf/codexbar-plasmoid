@@ -1338,12 +1338,10 @@ PlasmoidItem {
     fullRepresentation: PlasmaExtras.Representation {
         id: representation
 
-        // Panel popups are sized by PlasmaCore.AppletPopup from these Layout
-        // hints. Leave maximumWidth/Height unset so the popup stays freely
-        // resizable (edges drag; size remembered as popupWidth/popupHeight).
-        // A hard maximumHeight previously blocked growing past ~32 grid units.
+        // 高度随内容变化，同时约束上下限，避免沿用已保存的过大弹窗高度。
         Layout.minimumWidth: Kirigami.Units.gridUnit * 18
-        Layout.minimumHeight: Kirigami.Units.gridUnit * 12
+        Layout.minimumHeight: Layout.preferredHeight
+        Layout.maximumHeight: Layout.preferredHeight
         Layout.preferredWidth: Kirigami.Units.gridUnit * 24
         Layout.preferredHeight: Math.max(
             Kirigami.Units.gridUnit * 12,

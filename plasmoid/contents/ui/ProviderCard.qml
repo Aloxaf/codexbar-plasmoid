@@ -16,7 +16,7 @@ PlasmaComponents3.Frame {
     property bool showDefaultAccountAction: false
     property bool defaultAccount: false
 
-    // 汇总近 30 天已记录的模型明细，仅展示 token 用量最多的三个模型。
+    // 汇总近 30 天模型用量，低于总量 1% 的模型合并为 Other。
     readonly property var topModels: {
         const totals = new Map();
         for (const day of (entry && entry.dailyUsage ? entry.dailyUsage : [])) {
@@ -26,13 +26,69 @@ PlasmaComponents3.Frame {
                 }
             }
         }
-        return Array.from(totals, ([name, tokens]) => ({ name, tokens }))
-            .sort((a, b) => b.tokens - a.tokens)
-            .slice(0, 3);
+        const models = Array.from(totals, ([name, tokens]) => ({ name, tokens }))
+            .sort((a, b) => b.tokens - a.tokens);
+        const total = models.reduce((sum, model) => sum + model.tokens, 0);
+        const top = models.filter(model => model.tokens >= total * 0.01);
+        const otherTokens = models.filter(model => model.tokens < total * 0.01)
+            .reduce((sum, model) => sum + model.tokens, 0);
+        if (otherTokens > 0) {
+            top.push({ name: i18n("Other"), tokens: otherTokens, other: true });
+        }
+        return top;
     }
+    readonly property real topModelsTotal: topModels.reduce((sum, model) => sum + model.tokens, 0)
+    readonly property var colorModelNames: topModels.filter(model => !model.other).map(model => model.name).sort()
+    // 在卡片作用域统一配色，再传给动态加载的历史图。
+    readonly property var topModelColors: topModels.map(function(model) {
+        if (model.other) return Qt.tint(Kirigami.Theme.backgroundColor,
+            Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.45));
+        return Qt.hsla((card.accentColor.hslHue + card.colorModelNames.indexOf(model.name) * 0.19) % 1,
+            card.accentColor.hslSaturation, card.accentColor.hslLightness, 1);
+    })
 
     signal siteRequested()
     signal defaultAccountRequested()
+
+    // 色条和图例共用提示排版，与历史图保持一致。
+    component ModelUsageToolTip: PlasmaComponents3.ToolTip {
+        required property var model
+        delay: 150
+        text: i18n("%1 · %2 tokens", model.name,
+            card.tokenText(model.tokens))
+        contentItem: ColumnLayout {
+            spacing: Kirigami.Units.smallSpacing
+            Kirigami.Theme.colorSet: Kirigami.Theme.Tooltip
+            Kirigami.Theme.inherit: false
+
+            PlasmaComponents3.Label {
+                text: model.name
+                font.pointSize: Kirigami.Theme.smallFont.pointSize
+                font.weight: Font.DemiBold
+            }
+            PlasmaComponents3.Label {
+                text: i18n("Last 30 days")
+                font: Kirigami.Theme.smallFont
+                opacity: 0.7
+                Layout.bottomMargin: Kirigami.Units.smallSpacing
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.largeSpacing * 2
+                PlasmaComponents3.Label {
+                    Layout.fillWidth: true
+                    text: i18n("Tokens")
+                    font: Kirigami.Theme.smallFont
+                    opacity: 0.7
+                }
+                PlasmaComponents3.Label {
+                    text: card.tokenText(model.tokens)
+                    font.pointSize: Kirigami.Theme.smallFont.pointSize
+                    font.weight: Font.DemiBold
+                }
+            }
+        }
+    }
 
     padding: 0
 
@@ -425,6 +481,7 @@ PlasmaComponents3.Frame {
                         Layout.fillHeight: true
                         points: card.entry && card.entry.dailyUsage ? card.entry.dailyUsage : []
                         accentColor: card.accentColor
+                        colorModelNames: card.colorModelNames
                     }
                 }
             }
@@ -452,13 +509,53 @@ PlasmaComponents3.Frame {
                 }
             }
 
+            Row {
+                Layout.fillWidth: true
+                Layout.preferredHeight: Kirigami.Units.smallSpacing * 3
+
+                Repeater {
+                    model: card.topModels
+
+                    Rectangle {
+                        id: modelSegment
+                        required property var modelData
+                        required property int index
+                        width: parent.width * modelData.tokens / card.topModelsTotal
+                        height: parent.height
+                        color: card.topModelColors[index]
+                        opacity: segmentHover.hovered ? 1 : 0.8
+                        Behavior on opacity {
+                            NumberAnimation { duration: Kirigami.Units.shortDuration }
+                        }
+
+                        HoverHandler {
+                            id: segmentHover
+                        }
+
+                        ModelUsageToolTip {
+                            model: modelSegment.modelData
+                            visible: segmentHover.hovered
+                        }
+                    }
+                }
+            }
+
             Repeater {
-                model: card.topModels
+                model: card.topModels.filter(model => !model.other).slice(0, 3)
 
                 RowLayout {
+                    id: modelLegendRow
                     required property var modelData
+                    required property int index
                     Layout.fillWidth: true
-                    spacing: Kirigami.Units.largeSpacing
+                    spacing: Kirigami.Units.smallSpacing
+
+                    Rectangle {
+                        Layout.preferredWidth: Kirigami.Units.smallSpacing * 2
+                        Layout.preferredHeight: Kirigami.Units.smallSpacing * 2
+                        radius: Kirigami.Units.smallSpacing / 2
+                        color: card.topModelColors[index]
+                    }
 
                     PlasmaComponents3.Label {
                         Layout.fillWidth: true
@@ -466,20 +563,21 @@ PlasmaComponents3.Frame {
                         text: modelData.name
                         font: Kirigami.Theme.smallFont
                         elide: Text.ElideRight
-
-                        HoverHandler {
-                            id: modelHover
-                        }
-
-                        QtControls.ToolTip.visible: modelHover.hovered
-                        QtControls.ToolTip.text: i18n("%1: recorded token usage over the last 30 days", modelData.name)
-                        QtControls.ToolTip.delay: Qt.styleHints.mousePressAndHoldInterval
                     }
 
                     PlasmaComponents3.Label {
                         Layout.minimumWidth: implicitWidth
                         text: card.tokenText(modelData.tokens)
                         font: Kirigami.Theme.smallFont
+                    }
+
+                    HoverHandler {
+                        id: modelHover
+                    }
+
+                    ModelUsageToolTip {
+                        model: modelLegendRow.modelData
+                        visible: modelHover.hovered
                     }
                 }
             }
