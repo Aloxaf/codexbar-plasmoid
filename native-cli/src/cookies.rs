@@ -222,8 +222,16 @@ fn browser_cookie_stores() -> Vec<CookieStore> {
     let mut stores = Vec::new();
 
     let chromium_roots = [
-        (home.join(".config/google-chrome"), ChromiumBrowser::Chrome, "Chrome"),
-        (home.join(".config/chromium"), ChromiumBrowser::Chromium, "Chromium"),
+        (
+            home.join(".config/google-chrome"),
+            ChromiumBrowser::Chrome,
+            "Chrome",
+        ),
+        (
+            home.join(".config/chromium"),
+            ChromiumBrowser::Chromium,
+            "Chromium",
+        ),
         (
             home.join(".config/BraveSoftware/Brave-Browser"),
             ChromiumBrowser::Brave,
@@ -234,7 +242,11 @@ fn browser_cookie_stores() -> Vec<CookieStore> {
             ChromiumBrowser::Edge,
             "Edge",
         ),
-        (home.join(".config/helium"), ChromiumBrowser::Helium, "Helium"),
+        (
+            home.join(".config/helium"),
+            ChromiumBrowser::Helium,
+            "Helium",
+        ),
     ];
 
     for (root, browser, label) in chromium_roots {
@@ -278,10 +290,7 @@ fn browser_cookie_stores() -> Vec<CookieStore> {
     let zen_roots = [
         (home.join(".zen"), "Zen"),
         (home.join(".config/zen"), "Zen"),
-        (
-            home.join(".var/app/app.zen_browser.zen/zen"),
-            "Zen Flatpak",
-        ),
+        (home.join(".var/app/app.zen_browser.zen/zen"), "Zen Flatpak"),
     ];
     for (root, label) in zen_roots {
         if !root.exists() {
@@ -356,7 +365,9 @@ fn names_for(provider_id: &str) -> &'static [&'static str] {
 
 fn domain_matches(host: &str, domains: &[&str]) -> bool {
     let normalized = host.trim_start_matches('.').to_lowercase();
-    domains.iter().any(|domain| normalized == *domain || normalized.ends_with(&format!(".{domain}")))
+    domains
+        .iter()
+        .any(|domain| normalized == *domain || normalized.ends_with(&format!(".{domain}")))
 }
 
 fn read_chromium_cookies(
@@ -427,7 +438,11 @@ fn read_firefox_cookies(
         .ok()?;
     let rows = stmt
         .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
         })
         .ok()?;
 
@@ -472,7 +487,8 @@ fn chromium_passwords(browser: ChromiumBrowser) -> Vec<String> {
     ]) {
         push(value);
     }
-    if let Some(value) = secret_tool_lookup(&["lookup", "application", browser.application_name()]) {
+    if let Some(value) = secret_tool_lookup(&["lookup", "application", browser.application_name()])
+    {
         push(value);
     }
     if let Some(value) = kwallet_password(browser) {
@@ -624,7 +640,10 @@ fn decode_chromium_plaintext(plain: &[u8]) -> Result<String, ()> {
 }
 
 fn looks_like_cookie_value(value: &str) -> bool {
-    !value.is_empty() && !value.bytes().any(|byte| byte < 9 || (byte > 13 && byte < 32))
+    !value.is_empty()
+        && !value
+            .bytes()
+            .any(|byte| byte < 9 || (byte > 13 && byte < 32))
 }
 
 fn copy_to_temp(path: &Path) -> Option<TemporaryCookieCopy> {

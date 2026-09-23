@@ -143,7 +143,11 @@ impl HttpClient {
                     .context("invalid bearer token header")?,
             )
             .header("Content-Type", "application/json")
-            .header(USER_AGENT, HeaderValue::from_str(user_agent).unwrap_or_else(|_| HeaderValue::from_static("antigravity")))
+            .header(
+                USER_AGENT,
+                HeaderValue::from_str(user_agent)
+                    .unwrap_or_else(|_| HeaderValue::from_static("antigravity")),
+            )
             .body(payload)
             .send()
             .with_context(|| format!("POST {url}"))?;
@@ -157,7 +161,10 @@ impl HttpClient {
 
 pub fn cookie_header(value: &str) -> Result<HeaderMap> {
     let mut headers = HeaderMap::new();
-    headers.insert(COOKIE, HeaderValue::from_str(value).context("invalid cookie header")?);
+    headers.insert(
+        COOKIE,
+        HeaderValue::from_str(value).context("invalid cookie header")?,
+    );
     headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
     Ok(headers)
 }

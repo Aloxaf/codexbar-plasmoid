@@ -139,8 +139,7 @@ fn extract_from_bytes(data: &[u8]) -> Option<(String, String)> {
     // allocating a multi-hundred-MB String over the `agy` binary.
     static CLIENT_RE: OnceLock<Regex> = OnceLock::new();
     let client_re = CLIENT_RE.get_or_init(|| {
-        Regex::new(r"[0-9]{6,}-[a-z0-9]+\.apps\.googleusercontent\.com")
-            .expect("client id regex")
+        Regex::new(r"[0-9]{6,}-[a-z0-9]+\.apps\.googleusercontent\.com").expect("client id regex")
     });
 
     let mut clients: Vec<(usize, String)> = Vec::new();

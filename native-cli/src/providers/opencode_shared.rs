@@ -9,8 +9,10 @@ use std::time::Duration;
 use uuid::Uuid;
 
 const SERVER_URL: &str = "https://opencode.ai/_server";
-const WORKSPACES_SERVER_ID: &str = "def39973159c7f0483d8793a822b8dbb10d067e12c65455fcb4608459ba0234f";
-const SUBSCRIPTION_SERVER_ID: &str = "7abeebee372f304e050aaaf92be863f4a86490e382f8c79db68fd94040d691b4";
+const WORKSPACES_SERVER_ID: &str =
+    "def39973159c7f0483d8793a822b8dbb10d067e12c65455fcb4608459ba0234f";
+const SUBSCRIPTION_SERVER_ID: &str =
+    "7abeebee372f304e050aaaf92be863f4a86490e382f8c79db68fd94040d691b4";
 
 pub struct OpenCodeUsage {
     pub primary: crate::output::RateWindow,
@@ -218,8 +220,10 @@ fn is_account_email(email: &str) -> bool {
         return false;
     }
     let local = lower.split('@').next().unwrap_or("");
-    !matches!(local, "noreply" | "no-reply" | "support" | "admin" | "contact" | "team" | "hello")
-        && !lower.ends_with("@example.com")
+    !matches!(
+        local,
+        "noreply" | "no-reply" | "support" | "admin" | "contact" | "team" | "hello"
+    ) && !lower.ends_with("@example.com")
         && !lower.ends_with("@sentry.io")
 }
 
@@ -228,12 +232,21 @@ pub fn parse_usage(text: &str, include_monthly: bool) -> Result<OpenCodeUsage> {
         return Ok(snapshot);
     }
 
-    let rolling_percent = extract_number(r"rollingUsage[^}]*?usagePercent\s*:\s*([0-9]+(?:\.[0-9]+)?)", text);
+    let rolling_percent = extract_number(
+        r"rollingUsage[^}]*?usagePercent\s*:\s*([0-9]+(?:\.[0-9]+)?)",
+        text,
+    );
     let rolling_reset = extract_int(r"rollingUsage[^}]*?resetInSec\s*:\s*([0-9]+)", text);
-    let weekly_percent = extract_number(r"weeklyUsage[^}]*?usagePercent\s*:\s*([0-9]+(?:\.[0-9]+)?)", text);
+    let weekly_percent = extract_number(
+        r"weeklyUsage[^}]*?usagePercent\s*:\s*([0-9]+(?:\.[0-9]+)?)",
+        text,
+    );
     let weekly_reset = extract_int(r"weeklyUsage[^}]*?resetInSec\s*:\s*([0-9]+)", text);
     let monthly_percent = if include_monthly {
-        extract_number(r"monthlyUsage[^}]*?usagePercent\s*:\s*([0-9]+(?:\.[0-9]+)?)", text)
+        extract_number(
+            r"monthlyUsage[^}]*?usagePercent\s*:\s*([0-9]+(?:\.[0-9]+)?)",
+            text,
+        )
     } else {
         None
     };
@@ -243,15 +256,11 @@ pub fn parse_usage(text: &str, include_monthly: bool) -> Result<OpenCodeUsage> {
         None
     };
 
-    let (rolling_percent, rolling_reset, weekly_percent, weekly_reset) = match (
-        rolling_percent,
-        rolling_reset,
-        weekly_percent,
-        weekly_reset,
-    ) {
-        (Some(a), Some(b), Some(c), Some(d)) => (a, b, c, d),
-        _ => return Err(anyhow!("Missing usage fields.")),
-    };
+    let (rolling_percent, rolling_reset, weekly_percent, weekly_reset) =
+        match (rolling_percent, rolling_reset, weekly_percent, weekly_reset) {
+            (Some(a), Some(b), Some(c), Some(d)) => (a, b, c, d),
+            _ => return Err(anyhow!("Missing usage fields.")),
+        };
 
     Ok(build_snapshot(
         rolling_percent,
@@ -314,7 +323,8 @@ fn build_snapshot(
     OpenCodeUsage {
         primary: open_code_window(rolling_percent, 5 * 60, now, rolling_reset),
         secondary: open_code_window(weekly_percent, 7 * 24 * 60, now, weekly_reset),
-        tertiary: monthly.map(|(percent, reset)| open_code_window(percent, 30 * 24 * 60, now, reset)),
+        tertiary: monthly
+            .map(|(percent, reset)| open_code_window(percent, 30 * 24 * 60, now, reset)),
         updated_at: now,
     }
 }
@@ -380,7 +390,11 @@ fn first_object(value: &Value, keys: &[&str]) -> Option<Value> {
 
 fn parse_window(dict: &Value, now: DateTime<Utc>) -> Option<(f64, i64)> {
     let percent_keys = [
-        "usagePercent", "usedPercent", "percentUsed", "percent", "usage",
+        "usagePercent",
+        "usedPercent",
+        "percentUsed",
+        "percent",
+        "usage",
     ];
     let mut percent = None;
     for key in percent_keys {
@@ -429,9 +443,15 @@ fn parse_workspace_ids(text: &str) -> Vec<String> {
 fn collect_workspace_ids(value: &Option<Value>, out: &mut Vec<String>) {
     let Some(value) = value else { return };
     match value {
-        Value::String(text) if text.starts_with("wrk_") && !out.contains(text) => out.push(text.clone()),
-        Value::Array(items) => items.iter().for_each(|item| collect_workspace_ids(&Some(item.clone()), out)),
-        Value::Object(map) => map.values().for_each(|item| collect_workspace_ids(&Some(item.clone()), out)),
+        Value::String(text) if text.starts_with("wrk_") && !out.contains(text) => {
+            out.push(text.clone())
+        }
+        Value::Array(items) => items
+            .iter()
+            .for_each(|item| collect_workspace_ids(&Some(item.clone()), out)),
+        Value::Object(map) => map
+            .values()
+            .for_each(|item| collect_workspace_ids(&Some(item.clone()), out)),
         _ => {}
     }
 }
@@ -503,19 +523,28 @@ mod email_tests {
     #[test]
     fn extracts_quoted_email_field() {
         let page = r#"{"user":{"name":"Huxidi","email":"huxidi@gmail.com"},"rollingUsage":{}}"#;
-        assert_eq!(extract_account_email(page).as_deref(), Some("huxidi@gmail.com"));
+        assert_eq!(
+            extract_account_email(page).as_deref(),
+            Some("huxidi@gmail.com")
+        );
     }
 
     #[test]
     fn extracts_account_email_key() {
         let page = r#"{"accountEmail":"other@user.com"}"#;
-        assert_eq!(extract_account_email(page).as_deref(), Some("other@user.com"));
+        assert_eq!(
+            extract_account_email(page).as_deref(),
+            Some("other@user.com")
+        );
     }
 
     #[test]
     fn prefers_account_email_over_generic_email() {
         let page = r#"{"email":"workspace@owner.com","accountEmail":"signedin@user.com"}"#;
-        assert_eq!(extract_account_email(page).as_deref(), Some("signedin@user.com"));
+        assert_eq!(
+            extract_account_email(page).as_deref(),
+            Some("signedin@user.com")
+        );
     }
 
     #[test]
@@ -529,7 +558,8 @@ mod email_tests {
 
     #[test]
     fn skips_email_inside_invitations_block() {
-        let page = r#"{"invitations":[{"email":"niktofe@example.com"}],"email":"huxidisawo77@gmail.com"}"#;
+        let page =
+            r#"{"invitations":[{"email":"niktofe@example.com"}],"email":"huxidisawo77@gmail.com"}"#;
         assert_eq!(
             extract_account_email(page).as_deref(),
             Some("huxidisawo77@gmail.com")
@@ -548,13 +578,19 @@ mod email_tests {
     #[test]
     fn skips_service_addresses_in_quoted_field() {
         let page = r#"{"email":"support@opencode.ai","accountEmail":"real@user.com"}"#;
-        assert_eq!(extract_account_email(page).as_deref(), Some("real@user.com"));
+        assert_eq!(
+            extract_account_email(page).as_deref(),
+            Some("real@user.com")
+        );
     }
 
     #[test]
     fn bare_address_needs_account_context() {
         let page = "Welcome back, your account is huxidi@gmail.com with usage data.";
-        assert_eq!(extract_account_email(page).as_deref(), Some("huxidi@gmail.com"));
+        assert_eq!(
+            extract_account_email(page).as_deref(),
+            Some("huxidi@gmail.com")
+        );
     }
 
     #[test]

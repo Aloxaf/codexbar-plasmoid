@@ -30,7 +30,11 @@ pub fn fetch_provider(
 ) -> Vec<ProviderPayload> {
     match provider {
         "antigravity" => {
-            vec![antigravity::fetch(http, timeout, antigravity::method_for_source(source))]
+            vec![antigravity::fetch(
+                http,
+                timeout,
+                antigravity::method_for_source(source),
+            )]
         }
         "cursor" => vec![cursor::fetch(http, include_status)],
         "devin" => vec![devin::fetch(http)],

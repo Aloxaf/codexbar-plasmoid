@@ -1,7 +1,7 @@
 mod antigravity_auth;
 mod antigravity_oauth_discover;
-mod config;
 mod codex_cost;
+mod config;
 mod cookies;
 mod http;
 mod local_cost;
@@ -36,7 +36,10 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             let payload = vec![ProviderPayload::error("cli", error.to_string())];
-            println!("{}", serde_json::to_string(&payload).unwrap_or_else(|_| "[]".to_string()));
+            println!(
+                "{}",
+                serde_json::to_string(&payload).unwrap_or_else(|_| "[]".to_string())
+            );
             ExitCode::FAILURE
         }
     }
@@ -106,10 +109,7 @@ fn run_usage(args: &[String]) -> anyhow::Result<()> {
     }
 
     let parsed = parse_args(&args[2..]);
-    let source = parsed
-        .get("source")
-        .map(String::as_str)
-        .unwrap_or("native");
+    let source = parsed.get("source").map(String::as_str).unwrap_or("native");
     if source != "native" && source != "native-auth" {
         anyhow::bail!("--source must be native or native-auth for codexbar-plasmoid.");
     }
