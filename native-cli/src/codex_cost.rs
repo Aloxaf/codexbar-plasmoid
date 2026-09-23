@@ -991,6 +991,11 @@ fn price_for(model: &str) -> Option<ModelPrice> {
         // Codex 订阅计费：Astra 不收长上下文加价，Fast 为 2.5 倍。
         // https://help.openai.com/en/articles/20001415-chatgpt-rate-card-enterprise-token-based-pricing
         "gpt-6-astra" => (10.0, 1.0, 50.0, 2.5, false),
+        // 只采用基础价格和 Fast 倍率，不计 272K 长上下文加价。
+        // https://developers.openai.com/api/docs/models/gpt-6-sol
+        "gpt-6-sol" => (2.0, 0.2, 10.0, 2.0, false),
+        // https://developers.openai.com/api/docs/models/gpt-6-luna
+        "gpt-6-luna" => (0.1, 0.01, 0.5, 2.0, false),
         "gpt-5" => (1.25, 0.125, 10.0, 1.0, false),
         "gpt-5.3-codex-spark" => (1.75, 0.175, 14.0, 1.0, false),
         "gpt-5.6-sol" => (4.0, 0.4, 20.0, 2.5, false),
@@ -1125,9 +1130,11 @@ mod tests {
             reasoning_output_tokens: 2_000,
             total_tokens: 310_000,
         };
-        // 历史长上下文桶按当前规则计价，再叠加各模型的 Codex Fast 倍率。
+        // 历史长上下文桶按当前规则计价，再叠加各模型的 Fast 倍率。
         for (model, standard_cost, fast_cost) in [
             ("gpt-6-astra", 2.6, 6.5),
+            ("gpt-6-sol", 0.52, 1.04),
+            ("gpt-6-luna", 0.026, 0.052),
             ("gpt-5.6-sol", 1.04, 2.6),
             ("gpt-5.6-terra", 1.02, 2.55),
             ("gpt-5.6-luna", 0.102, 0.255),
