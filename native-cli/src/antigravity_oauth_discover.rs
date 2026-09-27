@@ -229,11 +229,11 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 
 fn pick_client_id(data: &[u8], clients: &[(usize, String)]) -> Option<String> {
     // Prefer a client id that is *not* glued to an internal Cloud Code metrics
-    // path (that id is a different product client). agy 1.1.13 places the
-    // identifying method name about 200 bytes after the client id.
+    // path (that id is a different product client). agy 1.2.10 places the
+    // identifying path 1008 bytes after the client id; leave room for padding.
     for (pos, client) in clients {
         let end = (*pos + client.len()).min(data.len());
-        let after_end = (end + 256).min(data.len());
+        let after_end = (end + 4096).min(data.len());
         let after = String::from_utf8_lossy(&data[end..after_end]);
         if after.contains("/google.internal")
             || after.contains("CloudCode/")
@@ -310,27 +310,29 @@ mod tests {
         let desktop_client = fake_client_id("111111111111", "desktopoauthclient");
         let host = cloudcode_host();
 
-        let mut blob = Vec::new();
-        blob.extend_from_slice(b"MODEL_POLICY");
-        blob.extend_from_slice(secret_a.as_bytes());
-        blob.extend_from_slice(secret_b.as_bytes());
-        blob.extend_from_slice(host.as_bytes());
-        blob.extend_from_slice(b"padding");
-        blob.extend_from_slice(metrics_client.as_bytes());
-        // Newer agy binaries separate the metrics client id and its identifying
-        // RPC path, so a short lookahead incorrectly pairs it with secret_a.
-        blob.extend_from_slice(&[b'x'; 160]);
-        blob.extend_from_slice(
-            b"/google.internal.cloud.code.v1internal.CloudCode/RecordCodeAssistMetrics",
-        );
-        blob.extend_from_slice(b"more");
-        blob.extend_from_slice(desktop_client.as_bytes());
-        blob.extend_from_slice(b"Warning: unrelated");
+        // agy 1.1.13 and 1.2.10 separate the metrics client from its RPC path
+        // by different amounts; both must select the desktop client/secret pair.
+        for padding_len in [160, 1008] {
+            let mut blob = Vec::new();
+            blob.extend_from_slice(b"MODEL_POLICY");
+            blob.extend_from_slice(secret_a.as_bytes());
+            blob.extend_from_slice(secret_b.as_bytes());
+            blob.extend_from_slice(host.as_bytes());
+            blob.extend_from_slice(b"padding");
+            blob.extend_from_slice(metrics_client.as_bytes());
+            blob.extend(std::iter::repeat_n(b'x', padding_len));
+            blob.extend_from_slice(
+                b"/google.internal.cloud.code.v1internal.CloudCode/RecordCodeAssistMetrics",
+            );
+            blob.extend_from_slice(b"more");
+            blob.extend_from_slice(desktop_client.as_bytes());
+            blob.extend_from_slice(b"Warning: unrelated");
 
-        let (client_id, client_secret) =
-            extract_from_bytes(&blob).expect("should extract oauth app credentials");
-        assert_eq!(client_id, desktop_client);
-        assert_eq!(client_secret, secret_a);
+            let (client_id, client_secret) =
+                extract_from_bytes(&blob).expect("should extract oauth app credentials");
+            assert_eq!(client_id, desktop_client, "metrics padding: {padding_len}");
+            assert_eq!(client_secret, secret_a);
+        }
     }
 
     #[test]
