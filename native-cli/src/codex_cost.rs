@@ -994,6 +994,9 @@ fn price_for(model: &str) -> Option<ModelPrice> {
         // 只采用基础价格和 Fast 倍率，不计 272K 长上下文加价。
         // https://developers.openai.com/api/docs/models/gpt-6-sol
         "gpt-6-sol" => (2.0, 0.2, 10.0, 2.0, false),
+        // Sol 6.1 沿用不计长上下文加价的规则，缓存输入降为基础输入价格的 5%。
+        // https://developers.openai.com/api/docs/models/gpt-6.1-sol
+        "gpt-6.1-sol" => (2.0, 0.1, 10.0, 2.0, false),
         // https://developers.openai.com/api/docs/models/gpt-6-luna
         "gpt-6-luna" => (0.1, 0.01, 0.5, 2.0, false),
         "gpt-5" => (1.25, 0.125, 10.0, 1.0, false),
@@ -1134,6 +1137,7 @@ mod tests {
         for (model, standard_cost, fast_cost) in [
             ("gpt-6-astra", 2.6, 6.5),
             ("gpt-6-sol", 0.52, 1.04),
+            ("gpt-6.1-sol", 0.51, 1.02),
             ("gpt-6-luna", 0.026, 0.052),
             ("gpt-5.6-sol", 1.04, 2.6),
             ("gpt-5.6-terra", 1.02, 2.55),
