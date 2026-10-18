@@ -18,6 +18,12 @@ test("switching the default Codex account preserves aggregate estimates", () => 
   };
   try {
     execFileSync("bash", ["scripts/setup-mock-cli.sh"], { env });
+    // 非默认账号的额外 Credits 同样产生 tokenUsage，不能抢走共享历史的估值。
+    const mockCli = path.join(mockDir, "codexbar");
+    fs.writeFileSync(mockCli, fs.readFileSync(mockCli, "utf8").replace(
+      '"accountEmail": "mock-codex@example.com",',
+      '"accountEmail": "mock-codex@example.com", "providerCost": { "used": 0, "currencyCode": "Credits", "period": "Extra usage" },',
+    ));
     const read = (account, percent) => JSON.parse(execFileSync(process.execPath, [
       "plasmoid/contents/code/codexbar-plasmoid-helper.mjs",
       "--provider", "codex", "--timeout", "5",
@@ -31,8 +37,9 @@ test("switching the default Codex account preserves aggregate estimates", () => 
     read(first, 70);
     const before = read(first, 65);
     const after = read(second, 65);
-    const beforeCost = before.find(entry => entry.tokenUsage);
-    const afterCost = after.find(entry => entry.tokenUsage);
+    const beforeCost = before.find(entry => entry.dailyUsage.length > 0);
+    const afterCost = after.find(entry => entry.dailyUsage.length > 0);
+    assert.equal(after.find(entry => entry.account === first).tokenUsage.currencyCode, "Credits");
     assert.equal(beforeCost.account, first);
     assert.equal(afterCost.account, second);
     assert.equal(before.find(entry => entry.account === second).subscriptionValue.usedPercentPoints, 5);

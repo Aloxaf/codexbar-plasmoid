@@ -787,6 +787,7 @@ function normalizeSnapshot(usagePayload, costPayload) {
 
   const costEnabled = costEnabledProviders();
   const costAssignedProviders = new Set();
+  let codexCostEntry = null;
 
   const entries = usageItems.map((item) => {
     const providerId = item.provider || "unknown";
@@ -807,6 +808,10 @@ function normalizeSnapshot(usagePayload, costPayload) {
       }
     }
     const entry = normalizeProvider(item, cost);
+    if (normalizedProviderId === "codex" && cost) {
+      // 其他账号的额外 Credits 也会生成 tokenUsage；估值必须跟随本机费用历史。
+      codexCostEntry = entry;
+    }
     if (normalizedProviderId === "codex" && !item.error) {
       entry.subscriptionValue = null;
       const weeklyRow = entry.rows.find((row) => row.id === "secondary");
@@ -828,7 +833,6 @@ function normalizeSnapshot(usagePayload, costPayload) {
   });
 
   // 先采样所有账号，再汇总；主账号只决定共享费用图表的展示位置。
-  const codexCostEntry = entries.find((entry) => entry.provider === "codex" && entry.tokenUsage);
   if (codexCostEntry) {
     try {
       codexCostEntry.dailyUsage = withCodexSubscriptionValueHistory({
