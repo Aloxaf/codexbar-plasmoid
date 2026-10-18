@@ -553,31 +553,46 @@ fn parse_quota_summary_response(text: &str) -> Result<Vec<UsageRowSnapshot>> {
     rows_from_quota_groups(groups)
 }
 
-/// Shared mapper for the four Antigravity quota buckets (Gemini/Claude × 5h/weekly).
+/// 将官方配额分组转换为显示行，保留服务端新增的独立配额。
 fn rows_from_quota_groups(groups: Vec<QuotaGroup>) -> Result<Vec<UsageRowSnapshot>> {
-    let mut bucket_map = std::collections::HashMap::new();
+    let mut rows = Vec::new();
     for group in groups {
         for bucket in group.buckets.unwrap_or_default() {
-            if let Some(id) = bucket.bucket_id.clone() {
-                bucket_map.insert(id, bucket);
-            }
-        }
-    }
-
-    let rows = QUOTA_SUMMARY_ROW_ORDER
-        .iter()
-        .filter_map(|(bucket_id, row_id, title)| {
-            bucket_map.get(*bucket_id).map(|bucket| UsageRowSnapshot {
-                id: (*row_id).to_string(),
-                title: (*title).to_string(),
+            let Some(bucket_id) = bucket.bucket_id else {
+                continue;
+            };
+            let known = QUOTA_SUMMARY_ROW_ORDER
+                .iter()
+                .find(|(id, _, _)| *id == bucket_id);
+            let (id, title) = match known {
+                Some((_, row_id, title)) => ((*row_id).to_string(), (*title).to_string()),
+                None => (
+                    bucket_id.clone(),
+                    match (&group.display_name, &bucket.display_name) {
+                        (Some(group), Some(bucket)) => format!("{group} {bucket}"),
+                        (Some(name), None) | (None, Some(name)) => name.clone(),
+                        (None, None) => bucket_id,
+                    },
+                ),
+            };
+            rows.push(UsageRowSnapshot {
+                id,
+                title,
                 percent_left: bucket
                     .remaining_fraction
                     .map(|fraction| clamp_percent(fraction * 100.0))
                     .unwrap_or(0.0),
                 resets_at: bucket.reset_time.as_deref().and_then(parse_iso_date),
-            })
-        })
-        .collect::<Vec<_>>();
+            });
+        }
+    }
+    // 旧行 ID 用于用户已保存的面板选择；新增配额保持服务端顺序。
+    rows.sort_by_key(|row| {
+        QUOTA_SUMMARY_ROW_ORDER
+            .iter()
+            .position(|(_, id, _)| *id == row.id)
+            .unwrap_or(QUOTA_SUMMARY_ROW_ORDER.len())
+    });
 
     if rows.is_empty() {
         anyhow::bail!("RetrieveUserQuotaSummary returned no quota buckets");
@@ -607,6 +622,7 @@ struct QuotaSummaryPayload {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct QuotaGroup {
+    display_name: Option<String>,
     buckets: Option<Vec<QuotaBucket>>,
 }
 
@@ -614,6 +630,7 @@ struct QuotaGroup {
 #[serde(rename_all = "camelCase")]
 struct QuotaBucket {
     bucket_id: Option<String>,
+    display_name: Option<String>,
     remaining_fraction: Option<f64>,
     reset_time: Option<String>,
 }
@@ -1850,6 +1867,43 @@ mod tests {
         assert_usage_row(&rows[2], "claude-gpt-five-hour", 100.0);
         assert_usage_row(&rows[3], "claude-gpt-weekly", 100.0);
         assert!(rows.iter().all(|row| row.resets_at.is_some()));
+    }
+
+    #[test]
+    fn preserves_new_quota_groups_in_local_and_cloud_responses() {
+        // 模拟新增 Argon 分组：未知 bucket 不能再被旧的四项白名单丢弃。
+        let payload = serde_json::json!({
+            "groups": [
+                {
+                    "displayName": "Gemini Argon",
+                    "buckets": [
+                        { "bucketId": "argon-weekly", "displayName": "Weekly Limit",
+                          "remainingFraction": 0.42, "resetTime": "2026-10-25T12:00:00Z" },
+                        { "bucketId": "argon-5h", "displayName": "Five Hour Limit",
+                          "resetTime": "2026-10-18T17:00:00Z" }
+                    ]
+                },
+                {
+                    "displayName": "Gemini Models",
+                    "buckets": [
+                        { "bucketId": "gemini-weekly", "remainingFraction": 0.9 },
+                        { "bucketId": "gemini-5h", "remainingFraction": 1.0 }
+                    ]
+                }
+            ]
+        });
+        for response in [payload.clone(), serde_json::json!({ "response": payload })] {
+            let rows = parse_quota_summary_response(&response.to_string()).unwrap();
+            assert_eq!(rows.len(), 4);
+            assert_usage_row(&rows[0], "gemini-five-hour", 100.0);
+            assert_usage_row(&rows[1], "gemini-weekly", 90.0);
+            assert_usage_row(&rows[2], "argon-weekly", 42.0);
+            assert_usage_row(&rows[3], "argon-5h", 0.0);
+            assert_eq!(rows[2].title, "Gemini Argon Weekly Limit");
+            assert_eq!(rows[3].title, "Gemini Argon Five Hour Limit");
+            assert_eq!(rows[2].resets_at, parse_iso_date("2026-10-25T12:00:00Z"));
+            assert_eq!(rows[3].resets_at, parse_iso_date("2026-10-18T17:00:00Z"));
+        }
     }
 
     #[test]
