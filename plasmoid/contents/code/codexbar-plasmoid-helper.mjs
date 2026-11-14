@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { recordCodexSubscriptionValue, withCodexSubscriptionValueHistory } from "./codex-subscription-value.mjs";
+import { recordSubscriptionValue, withSubscriptionValueHistory } from "./subscription-value.mjs";
 
 const args = parseArgs(process.argv.slice(2));
 // KDE's plasmoid process inherits the user's session env from systemd --user
@@ -141,10 +141,8 @@ const kdeProviderConfig = loadKdeProviderConfig();
 
 const nativeProviders = new Set(["antigravity", "cursor", "devin", "grok", "opencode", "opencodego"]);
 
-// Keep Claude local-log cost on upstream CodexBar. Codex cost is scanned by the
-// bundled helper so completed-day totals stay stable alongside other native costs.
-// Antigravity / Devin only expose quota percentages (no absolute token history).
-const CODEXBAR_COST_PROVIDERS = new Set(["claude"]);
+// Keep Claude and Antigravity local-log cost on upstream CodexBar.
+const CODEXBAR_COST_PROVIDERS = new Set(["claude", "antigravity"]);
 const NATIVE_COST_PROVIDERS = new Set(["codex", "opencode", "opencodego", "cursor", "grok"]);
 
 const linuxAutoFallbacks = {
@@ -510,15 +508,11 @@ function runCost() {
   const codexbarProviders = uniqueProviderIds(configs.filter((config) =>
     CODEXBAR_COST_PROVIDERS.has(normalizeProviderId(config.provider))
   ));
-  if (codexbarProviders.length > 0) {
-    results.push(...fetchCostWithCommand(
-      currentCliPath(),
-      codexbarProviders.length === 1 ? codexbarProviders[0] : "all",
-      "codexbar",
-    ));
-    for (const id of codexbarProviders) {
-      seenProviders.add(id);
-    }
+  if (configs.some((config) => config.provider === "all") && !codexbarProviders.includes("antigravity")) {
+    codexbarProviders.push("antigravity");
+  }
+  for (const id of codexbarProviders) {
+    results.push(...fetchCostWithCommand(currentCliPath(), id, "codexbar"));
   }
 
   const nativeProvidersForCost = uniqueProviderIds(configs.filter((config) =>
@@ -565,6 +559,9 @@ function fetchCostWithCommand(command, providerId, backend) {
     "--provider",
     providerId,
   ];
+  if (providerId === "antigravity") {
+    commandArgs.push("--days", "30");
+  }
   try {
     const payload = sharedFetch("cost", {
       command,
@@ -787,7 +784,8 @@ function normalizeSnapshot(usagePayload, costPayload) {
 
   const costEnabled = costEnabledProviders();
   const costAssignedProviders = new Set();
-  let codexCostEntry = null;
+  const subscriptionCostEntries = new Map();
+  const sampledAntigravityWindows = new Set();
 
   const entries = usageItems.map((item) => {
     const providerId = item.provider || "unknown";
@@ -808,9 +806,26 @@ function normalizeSnapshot(usagePayload, costPayload) {
       }
     }
     const entry = normalizeProvider(item, cost);
-    if (normalizedProviderId === "codex" && cost) {
+    if ((normalizedProviderId === "codex" || normalizedProviderId === "antigravity") && cost) {
       // 其他账号的额外 Credits 也会生成 tokenUsage；估值必须跟随本机费用历史。
-      codexCostEntry = entry;
+      subscriptionCostEntries.set(normalizedProviderId, entry);
+    }
+    if (normalizedProviderId === "antigravity" && !item.error) {
+      const accountIdentity = rawAccountIdentity(item) || "local";
+      for (const weeklyRow of entry.rows.filter((row) => /\bweekly\b/i.test(row.id + " " + row.title))) {
+        const key = JSON.stringify([accountIdentity.toLowerCase(), weeklyRow.id]);
+        if (sampledAntigravityWindows.has(key)) {
+          continue;
+        }
+        try {
+          const sample = recordSubscriptionValue({ provider: "antigravity", accountIdentity, weeklyRow });
+          if (sample) {
+            sampledAntigravityWindows.add(key);
+          }
+        } catch {
+          // 历史文件不可用时仍显示当前配额。
+        }
+      }
     }
     if (normalizedProviderId === "codex" && !item.error) {
       entry.subscriptionValue = null;
@@ -819,7 +834,7 @@ function normalizeSnapshot(usagePayload, costPayload) {
       if (accountIdentity) {
         try {
           if (weeklyRow) {
-            entry.subscriptionValue = recordCodexSubscriptionValue({
+            entry.subscriptionValue = recordSubscriptionValue({
               accountIdentity,
               weeklyRow,
             });
@@ -833,11 +848,12 @@ function normalizeSnapshot(usagePayload, costPayload) {
   });
 
   // 先采样所有账号，再汇总；主账号只决定共享费用图表的展示位置。
-  if (codexCostEntry) {
+  for (const [provider, entry] of subscriptionCostEntries) {
     try {
-      codexCostEntry.dailyUsage = withCodexSubscriptionValueHistory({
-        dailyUsage: codexCostEntry.dailyUsage,
-        tokenUsage: codexCostEntry.tokenUsage,
+      entry.dailyUsage = withSubscriptionValueHistory({
+        provider,
+        dailyUsage: entry.dailyUsage,
+        tokenUsage: entry.tokenUsage,
       });
     } catch {
       // 历史文件不可用时仍显示费用与额度。
@@ -1101,6 +1117,10 @@ function buildTokenUsage(cost, usage) {
         currencyCode: cost.currencyCode || "USD",
         sessionLabel: cost.sessionLabel || "Today",
         last30DaysLabel: cost.last30DaysLabel || "30d",
+        ...(cost.provider === "antigravity" && {
+          partialHistory: cost.historyCoverageIsEstablished === false,
+          partialEstimate: cost.coverage?.unpriced > 0 || cost.historyCoverageIsEstablished === false,
+        }),
       };
     }
   }
@@ -1157,7 +1177,7 @@ function usageRows(providerId, usage, source) {
     return usage.usageRows.map((row) => ({
       id: String(row.id || row.title || "usage"),
       title: String(row.title || "Usage"),
-      percentLeft: numberOrNull(row.percentLeft),
+      percentLeft: row.percentLeft == null ? null : numberOrNull(row.percentLeft),
       resetsAt: row.resetsAt || null,
     })).filter((row) => row.percentLeft !== null);
   }
@@ -1171,8 +1191,8 @@ function usageRows(providerId, usage, source) {
   ) {
     return usage.extraRateWindows.map((row) => {
       const window = row.window || {};
-      const usedPercent = numberOrNull(window.usedPercent);
-      const remainingPercent = numberOrNull(window.remainingPercent);
+      const usedPercent = window.usedPercent == null ? null : numberOrNull(window.usedPercent);
+      const remainingPercent = window.remainingPercent == null ? null : numberOrNull(window.remainingPercent);
       const percentLeft = remainingPercent !== null
         ? remainingPercent
         : usedPercent !== null
@@ -1261,6 +1281,28 @@ function dailyUsagePoints(dashboard, cost) {
       });
     }
   } else if (cost && !cost.error && (Array.isArray(cost.daily) || cost.last30DaysCostUSD != null || cost.sessionCostUSD != null)) {
+    if (cost.provider === "antigravity") {
+      // 保留缺失报价和不完整历史，避免在提示中显示为零用量或零费用。
+      const days = new Map(asArray(cost.daily).map((day) => [day.date, day]));
+      if (days.size === 0 && cost.historyCoverageIsEstablished === false) {
+        return [];
+      }
+      return padLast30Days(new Map()).map((point) => {
+        const day = days.get(point.dayKey);
+        return {
+          ...point,
+          totalTokens: day?.totalTokens ?? (cost.historyCoverageIsEstablished === false ? null : 0),
+          costUSD: day?.totalCost ?? null,
+          partialEstimate: day?.modelBreakdowns?.some((model) => model.cost == null)
+            || day?.coverage?.unpriced > 0 || cost.historyCoverageIsEstablished === false,
+          models: (day?.modelBreakdowns || []).map((model) => ({
+            name: model.modelName,
+            totalTokens: model.totalTokens,
+            costUSD: model.cost ?? null,
+          })),
+        };
+      });
+    }
     hasSource = true;
     for (const day of asArray(cost.daily)) {
       mergeDailyPoint(byDay, day.date, {

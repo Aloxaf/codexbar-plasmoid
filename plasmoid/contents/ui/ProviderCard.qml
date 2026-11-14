@@ -395,7 +395,9 @@ PlasmaComponents3.Frame {
                 Layout.fillWidth: true
                 text: card.entry && card.entry.provider === "codex"
                     ? (card.entry.tokenUsage ? i18n("Cost · All accounts") : i18n("Usage"))
-                    : i18n("Cost")
+                    : card.entry && card.entry.provider === "antigravity"
+                        ? (card.entry.tokenUsage ? i18n("API estimate · Local history") : i18n("Usage"))
+                        : i18n("Cost")
                 font.pointSize: Kirigami.Theme.smallFont.pointSize
                 font.weight: Font.DemiBold
             }
@@ -462,8 +464,11 @@ PlasmaComponents3.Frame {
 
                         PlasmaComponents3.Label {
                             Layout.fillWidth: true
-                            text: card.entry && card.entry.provider === "codex"
-                                ? i18n("Recent usage · All accounts") : i18n("Recent usage")
+                            text: card.entry && card.entry.provider === "antigravity"
+                                ? (card.entry.tokenUsage && card.entry.tokenUsage.partialHistory
+                                    ? i18n("Recent usage · Partial history") : i18n("Recent usage · Local"))
+                                : card.entry && card.entry.provider === "codex"
+                                    ? i18n("Recent usage · All accounts") : i18n("Recent usage")
                             font.pointSize: Kirigami.Theme.smallFont.pointSize
                             font.weight: Font.DemiBold
                         }
@@ -482,6 +487,7 @@ PlasmaComponents3.Frame {
                         points: card.entry && card.entry.dailyUsage ? card.entry.dailyUsage : []
                         accentColor: card.accentColor
                         colorModelNames: card.colorModelNames
+                        estimatedCosts: card.entry && card.entry.provider === "antigravity"
                     }
                 }
             }
@@ -670,7 +676,8 @@ PlasmaComponents3.Frame {
     }
 
     function showBalanceSummary() {
-        return !!(entry && !hasUsageRows() && (entry.creditsRemaining !== null || entry.tokenUsage));
+        return !!(entry && !hasUsageRows() && (entry.creditsRemaining !== null
+            || (entry.provider !== "antigravity" && entry.tokenUsage)));
     }
 
     function primarySummaryLabel() {
@@ -717,6 +724,10 @@ PlasmaComponents3.Frame {
         const token = entry.tokenUsage;
         const cost = kind === "session" ? token.sessionCostUSD : token.last30DaysCostUSD;
         const tokens = kind === "session" ? token.sessionTokens : token.last30DaysTokens;
+        if (entry.provider === "antigravity") {
+            const estimate = cost === null ? "" : (token.partialEstimate ? "≥ " : "") + money(cost, token.currencyCode);
+            return [estimate, tokens === null ? "" : tokenText(tokens)].filter(Boolean).join(" · ") || "—";
+        }
         const tokenPart = tokenText(tokens);
         return money(cost, token.currencyCode) + (tokenPart.length > 0 ? " · " + tokenPart : "");
     }

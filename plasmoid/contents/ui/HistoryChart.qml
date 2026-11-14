@@ -10,6 +10,7 @@ Item {
     property var points: []
     property color accentColor: Kirigami.Theme.highlightColor
     property var colorModelNames: []
+    property bool estimatedCosts: false
 
     readonly property var history: ModelHistory.buildModelHistory(points || [])
     readonly property bool hasCosts: points.some(point => Number(point.costUSD) > 0 && Number.isFinite(Number(point.costUSD)))
@@ -69,16 +70,19 @@ Item {
                     readonly property string dayTitle: point.dayKey === Qt.formatDate(new Date(), "yyyy-MM-dd")
                         ? i18n("Today · %1", chart.formatShortDate(point.dayKey))
                         : chart.formatShortDate(point.dayKey)
-                    readonly property string costText: "USD " + Number(point.costUSD || 0).toLocaleString(Qt.locale(), "f", point.costUSD > 0 && point.costUSD < 1 ? 4 : 2)
-                    readonly property string tokensText: chart.formatTokenCount(point.totalTokens)
+                    readonly property string costText: point.costUSD === null ? "—"
+                        : "USD " + Number(point.costUSD || 0).toLocaleString(Qt.locale(), "f", point.costUSD > 0 && point.costUSD < 1 ? 4 : 2)
+                    readonly property string tokensText: point.totalTokens === null ? "—" : chart.formatTokenCount(point.totalTokens)
                     readonly property var models: point.models || []
                     readonly property bool hasWeeklyEstimate: point.estimatedFullQuotaValueUSD !== null
                         && point.estimatedFullQuotaValueUSD !== undefined
                         && Number.isFinite(Number(point.estimatedFullQuotaValueUSD))
+                    readonly property string weeklyEstimateText: (point.partialWeeklyEstimate ? "≥ " : "")
+                        + "USD " + Number(point.estimatedFullQuotaValueUSD).toLocaleString(Qt.locale(), "f", 2)
                     visible: dayHover.hovered
                     delay: 250
                     text: dayTitle + (chart.hasCosts ? "\n" + costText : "") + "\n" + i18n("%1 tokens", tokensText)
-                        + (hasWeeklyEstimate ? "\n" + i18n("Est. weekly: USD %1", Number(point.estimatedFullQuotaValueUSD).toLocaleString(Qt.locale(), "f", 2)) : "")
+                        + (hasWeeklyEstimate ? "\n" + i18n("Est. weekly: %1", weeklyEstimateText) : "")
 
                     contentItem: ColumnLayout {
                         spacing: Kirigami.Units.smallSpacing
@@ -97,7 +101,7 @@ Item {
                             visible: chart.hasCosts
                             PlasmaComponents3.Label {
                                 Layout.fillWidth: true
-                                text: i18n("Cost")
+                                text: chart.estimatedCosts ? i18n("API estimate") : i18n("Cost")
                                 font: Kirigami.Theme.smallFont
                                 opacity: 0.7
                             }
@@ -130,12 +134,12 @@ Item {
                             visible: dayTooltip.hasWeeklyEstimate
                             PlasmaComponents3.Label {
                                 Layout.fillWidth: true
-                                text: i18n("Est. weekly")
+                                text: dayTooltip.point.partialWeeklyEstimate ? i18n("Est. weekly · Partial") : i18n("Est. weekly")
                                 font: Kirigami.Theme.smallFont
                                 opacity: 0.7
                             }
                             PlasmaComponents3.Label {
-                                text: "USD " + Number(dayTooltip.point.estimatedFullQuotaValueUSD).toLocaleString(Qt.locale(), "f", 2)
+                                text: dayTooltip.weeklyEstimateText
                                 font.family: Kirigami.Theme.smallFont.family
                                 font.pixelSize: Kirigami.Theme.smallFont.pixelSize
                                 font.weight: Font.DemiBold
@@ -208,7 +212,8 @@ Item {
                                     PlasmaComponents3.Label {
                                         required property var modelData
                                         Layout.alignment: Qt.AlignRight
-                                        text: Number(modelData.costUSD || 0).toLocaleString(Qt.locale(), "f", modelData.costUSD > 0 && modelData.costUSD < 1 ? 4 : 2)
+                                        text: modelData.costUSD === null ? "—"
+                                            : Number(modelData.costUSD || 0).toLocaleString(Qt.locale(), "f", modelData.costUSD > 0 && modelData.costUSD < 1 ? 4 : 2)
                                         font: Kirigami.Theme.smallFont
                                     }
                                 }

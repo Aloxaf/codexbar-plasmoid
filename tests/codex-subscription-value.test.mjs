@@ -4,16 +4,55 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { recordCodexSubscriptionValue, withCodexSubscriptionValueHistory } from "../plasmoid/contents/code/codex-subscription-value.mjs";
+import { recordSubscriptionValue, withSubscriptionValueHistory } from "../plasmoid/contents/code/subscription-value.mjs";
 
 function sample(stateHome, accountIdentity, percentLeft, now) {
-  return recordCodexSubscriptionValue({
+  return recordSubscriptionValue({
     accountIdentity,
     weeklyRow: { id: "secondary", title: "Weekly", percentLeft },
     now,
     stateHome,
   });
 }
+
+// 各桶独立识别重置和折算，缺少报价的桶只影响覆盖范围。
+test("aggregates Antigravity weekly buckets without mixing Codex or unpriced days", (t) => {
+  const stateHome = fs.mkdtempSync(path.join(os.tmpdir(), "antigravity-subscription-value-"));
+  t.after(() => fs.rmSync(stateHome, { recursive: true, force: true }));
+  const now = new Date(2026, 7, 25, 18);
+  const provider = "antigravity";
+  sample(stateHome, "same@example.com", 100, now);
+  sample(stateHome, "same@example.com", 10, now);
+  for (const [id, values] of [
+    ["gemini-weekly", [88, 83, 100, 95]],
+    ["claude-gpt-weekly", [100, 50]],
+    ["gemini-argon-wtu-weekly", [100, 50]],
+  ]) {
+    for (const percentLeft of values) {
+      recordSubscriptionValue({
+        provider, accountIdentity: "same@example.com", weeklyRow: { id, percentLeft }, now, stateHome,
+      });
+    }
+  }
+  const dailyUsage = [
+    { dayKey: "2026-08-24", costUSD: 4 },
+    { dayKey: "2026-08-25", costUSD: 30, models: [
+      { name: "claude-opus-5-5-medium", costUSD: 20 },
+      { name: "gemini-4-argon-trial", costUSD: 10 },
+      { name: "gemini-3.8-flash-tiered", costUSD: null },
+    ] },
+  ];
+  const args = { provider, dailyUsage, now, stateHome, tokenUsage: { sessionCostUSD: null } };
+  const history = withSubscriptionValueHistory(args);
+  assert.deepEqual(history.map(day => day.estimatedFullQuotaValueUSD), [null, 60]);
+  assert.deepEqual(history[1].weeklyEstimates, [
+    { windowId: "claude-gpt-weekly", valueUSD: 40 },
+    { windowId: "gemini-argon-wtu-weekly", valueUSD: 20 },
+  ]);
+  assert.equal(history[1].partialWeeklyEstimate, true);
+  dailyUsage[1].models = [{ name: "unknown-model", costUSD: 30 }];
+  assert.equal(withSubscriptionValueHistory(args)[1].estimatedFullQuotaValueUSD, null);
+});
 
 // 历史曲线按日累计重置前后的消耗，缺少观测时不能拿相邻日期补值。
 test("maps recorded daily segments to estimates across all accounts without filling gaps", () => {
@@ -33,7 +72,7 @@ test("maps recorded daily segments to estimates across all accounts without fill
       { dayKey: "2026-08-27", costUSD: 40 },
       { dayKey: "2026-08-28", costUSD: 50 },
     ];
-    const read = (days = dailyUsage) => withCodexSubscriptionValueHistory({
+    const read = (days = dailyUsage) => withSubscriptionValueHistory({
       dailyUsage: days, stateHome, now: new Date(2026, 7, 29),
     });
     assert.deepEqual(read().map(day => day.estimatedFullQuotaValueUSD), [100, 600, null, null]);
@@ -75,11 +114,11 @@ test("uses today's total session cost and aggregates account consumption", () =>
       dailyUsage: [{ dayKey: "2026-08-25", costUSD: 30 }],
       tokenUsage: { sessionCostUSD: 10 },
     };
-    assert.equal(withCodexSubscriptionValueHistory(args)[0].estimatedFullQuotaValueUSD, 100);
+    assert.equal(withSubscriptionValueHistory(args)[0].estimatedFullQuotaValueUSD, 100);
     args.tokenUsage.sessionCostUSD = 0;
-    assert.equal(withCodexSubscriptionValueHistory(args)[0].estimatedFullQuotaValueUSD, 0);
+    assert.equal(withSubscriptionValueHistory(args)[0].estimatedFullQuotaValueUSD, 0);
     args.tokenUsage = null;
-    assert.equal(withCodexSubscriptionValueHistory(args)[0].estimatedFullQuotaValueUSD, null);
+    assert.equal(withSubscriptionValueHistory(args)[0].estimatedFullQuotaValueUSD, null);
   } finally {
     fs.rmSync(stateHome, { recursive: true, force: true });
   }
@@ -225,7 +264,7 @@ test("migrates version 1 endpoints through the segment rules", () => {
     }, null, 2)}\n`);
 
     // 展示旧日期只读取端点，不迁移或重写历史文件。
-    const historical = withCodexSubscriptionValueHistory({
+    const historical = withSubscriptionValueHistory({
       now: new Date(2026, 7, 29),
       dailyUsage: [{ dayKey: "2026-08-26", costUSD: 10 }],
       stateHome,
@@ -248,13 +287,13 @@ test("migrates version 1 endpoints through the segment rules", () => {
 test("records percentage changes independently of API costs", () => {
   const stateHome = fs.mkdtempSync(path.join(os.tmpdir(), "codex-subscription-value-"));
   try {
-    recordCodexSubscriptionValue({
+    recordSubscriptionValue({
       accountIdentity: "main@example.com",
       weeklyRow: { id: "secondary", title: "Weekly", percentLeft: 60 },
       now: new Date(2026, 7, 25, 9, 0),
       stateHome,
     });
-    const latest = recordCodexSubscriptionValue({
+    const latest = recordSubscriptionValue({
       accountIdentity: "main@example.com",
       weeklyRow: { id: "secondary", title: "Weekly", percentLeft: 55 },
       now: new Date(2026, 7, 25, 18, 0),

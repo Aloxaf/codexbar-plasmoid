@@ -7,9 +7,10 @@ const RECORD_VERSION = 2;
 const LEGACY_RECORD_VERSION = 1;
 
 /**
- * 记录单个 Codex 账号当天的周额度消耗，供账号卡片展示和汇总历史使用。
+ * 记录单个账号、单个额度桶当天的周额度消耗。
  */
-export function recordCodexSubscriptionValue({
+export function recordSubscriptionValue({
+  provider = "codex",
   accountIdentity,
   weeklyRow,
   now = new Date(),
@@ -27,13 +28,16 @@ export function recordCodexSubscriptionValue({
   }
 
   const dayKey = formatLocalDayKey(recordedAt);
-  const filePath = historyPath(stateHome, account, dayKey);
+  const identity = provider === "codex" ? account.toLowerCase()
+    : JSON.stringify([account.toLowerCase(), weeklyRow.id]);
+  const accountHash = crypto.createHash("sha256").update(identity).digest("hex");
+  const filePath = path.join(historyDirectory(stateHome, provider), accountHash, `${dayKey}.json`);
   const existing = readExistingRecord(filePath, dayKey);
   const segments = existing?.segments || [];
   appendPercentage(segments, percentLeft);
   const record = {
     version: RECORD_VERSION,
-    provider: "codex",
+    provider,
     dayKey,
     window: {
       id: String(weeklyRow.id || "secondary"),
@@ -61,13 +65,14 @@ export function recordCodexSubscriptionValue({
 }
 
 /** 汇总所有已记录账号的每日额度消耗，以本机总费用换算综合周额度估值。 */
-export function withCodexSubscriptionValueHistory({
+export function withSubscriptionValueHistory({
+  provider = "codex",
   dailyUsage,
   tokenUsage,
   now = new Date(),
   stateHome = defaultStateHome(),
 }) {
-  const historyRoot = path.join(stateHome, "codexbar-plasmoid", "codex-usage-history");
+  const historyRoot = historyDirectory(stateHome, provider);
   // 历史账号即使已从配置移除也参与汇总，主账号选择不影响统计口径。
   const accountDirectories = fs.existsSync(historyRoot)
     ? fs.readdirSync(historyRoot, { withFileTypes: true })
@@ -77,13 +82,21 @@ export function withCodexSubscriptionValueHistory({
   const todayKey = formatLocalDayKey(new Date(now));
   return dailyUsage.map((day) => {
     let estimatedFullQuotaValueUSD = null;
-    const usedPercentPoints = accountDirectories.reduce((total, directory) => {
+    const usageByWindow = new Map();
+    for (const directory of accountDirectories) {
       const record = readExistingRecord(path.join(directory, `${day.dayKey}.json`), day.dayKey);
-      return total + (record?.segments.reduce(
+      if (!record) continue;
+      const windowId = provider === "codex" ? "secondary" : record.windowId;
+      const used = record.segments.reduce(
         (total, segment) => total + segment.startPercentLeft - segment.endPercentLeft,
         0,
-      ) || 0);
-    }, 0);
+      );
+      usageByWindow.set(windowId, (usageByWindow.get(windowId) ?? 0) + used);
+    }
+    if (provider === "antigravity") {
+      return { ...day, ...antigravityWeeklyEstimate(day, usageByWindow) };
+    }
+    const usedPercentPoints = usageByWindow.get("secondary") ?? 0;
     // 今日 session 费用更新更及时；历史日的全零占位项不代表实际零费用观测。
     const isToday = day.dayKey === todayKey;
     const costUSD = numberOrNull(isToday ? tokenUsage?.sessionCostUSD : day.costUSD);
@@ -97,21 +110,45 @@ export function withCodexSubscriptionValueHistory({
   });
 }
 
+function antigravityWeeklyEstimate(day, usageByWindow) {
+  const costByWindow = new Map();
+  let partialWeeklyEstimate = day.partialEstimate === true;
+  for (const model of day.models ?? []) {
+    const name = model.name.toLowerCase();
+    const windowId = /^gemini-.*\bargon\b/.test(name) ? "gemini-argon-wtu-weekly"
+      : name.startsWith("gemini-") ? "gemini-weekly"
+      : /^(claude|gpt|o[134])-/.test(name) ? "claude-gpt-weekly" : null;
+    const cost = numberOrNull(model.costUSD);
+    if (!windowId || cost === null || cost < 0) {
+      partialWeeklyEstimate = true;
+      continue;
+    }
+    costByWindow.set(windowId, (costByWindow.get(windowId) ?? 0) + cost);
+  }
+  const weeklyEstimates = [];
+  for (const windowId of ["gemini-weekly", "claude-gpt-weekly", "gemini-argon-wtu-weekly"]) {
+    const used = usageByWindow.get(windowId);
+    const cost = costByWindow.get(windowId);
+    if (!(used > 0) || cost === undefined) {
+      partialWeeklyEstimate = true;
+      continue;
+    }
+    weeklyEstimates.push({ windowId, valueUSD: cost / used * 100 });
+  }
+  return {
+    estimatedFullQuotaValueUSD: weeklyEstimates.length
+      ? weeklyEstimates.reduce((total, estimate) => total + estimate.valueUSD, 0) : null,
+    partialWeeklyEstimate,
+    weeklyEstimates,
+  };
+}
+
 function defaultStateHome() {
   return clean(process.env.XDG_STATE_HOME) || path.join(os.homedir(), ".local", "state");
 }
 
-function historyPath(stateHome, accountIdentity, dayKey) {
-  const accountHash = crypto.createHash("sha256")
-    .update(accountIdentity.toLowerCase())
-    .digest("hex");
-  return path.join(
-    stateHome,
-    "codexbar-plasmoid",
-    "codex-usage-history",
-    accountHash,
-    `${dayKey}.json`,
-  );
+function historyDirectory(stateHome, provider) {
+  return path.join(stateHome, "codexbar-plasmoid", `${provider}-usage-history`);
 }
 
 function readExistingRecord(filePath, dayKey) {
@@ -120,14 +157,14 @@ function readExistingRecord(filePath, dayKey) {
   }
   const record = JSON.parse(fs.readFileSync(filePath, "utf8"));
   if (record?.dayKey !== dayKey) {
-    throw new Error(`Invalid Codex usage history record: ${filePath}`);
+    throw new Error(`Invalid usage history record: ${filePath}`);
   }
 
   if (record.version === LEGACY_RECORD_VERSION) {
     const firstPercentLeft = numberOrNull(record.first?.percentLeft);
     const lastPercentLeft = numberOrNull(record.last?.percentLeft);
     if (firstPercentLeft === null || lastPercentLeft === null) {
-      throw new Error(`Invalid Codex usage history record: ${filePath}`);
+      throw new Error(`Invalid usage history record: ${filePath}`);
     }
     const segments = [];
     appendPercentage(segments, firstPercentLeft);
@@ -145,9 +182,10 @@ function readExistingRecord(filePath, dayKey) {
       return start === null || end === null || start < end;
     })
   ) {
-    throw new Error(`Invalid Codex usage history record: ${filePath}`);
+    throw new Error(`Invalid usage history record: ${filePath}`);
   }
   return {
+    windowId: record.window?.id,
     segments: record.segments.map((segment) => ({
       startPercentLeft: Number(segment.startPercentLeft),
       endPercentLeft: Number(segment.endPercentLeft),

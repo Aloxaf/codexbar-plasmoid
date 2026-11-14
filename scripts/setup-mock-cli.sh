@@ -130,12 +130,32 @@ cost_json='[
   }
 ]'
 
+antigravity_cost_json='[
+  {
+    "provider": "antigravity",
+    "sessionCostUSD": 0.25,
+    "sessionTokens": 180000,
+    "last30DaysCostUSD": 1,
+    "last30DaysTokens": 400000,
+    "historyCoverageIsEstablished": true,
+    "coverage": { "estimated": 5, "unpriced": 2 },
+    "daily": [
+      { "date": "'"$day0"'", "totalCost": 0.25, "totalTokens": 180000, "modelBreakdowns": [ { "modelName": "gemini-unpriced", "totalTokens": 80000 }, { "modelName": "gemini-3.8-flash-tiered", "cost": 0.25, "totalTokens": 100000 } ] },
+      { "date": "'"$day1"'", "totalCost": 0.75, "totalTokens": 220000, "modelBreakdowns": [ { "modelName": "gemini-3.8-flash-tiered", "cost": 0.75, "totalTokens": 220000 } ] }
+    ]
+  }
+]'
+
 case "$cmd" in
   usage)
     printf '%s\n' "$usage_json"
     ;;
   cost)
-    printf '%s\n' "$cost_json"
+    if [[ "$provider" == "antigravity" ]]; then
+      printf '%s\n' "$antigravity_cost_json"
+    else
+      printf '%s\n' "$cost_json"
+    fi
     ;;
   --version|version)
     echo "codexbar 0.0.0-mock"
@@ -186,6 +206,19 @@ if [[ "$cmd" == "cost" && ( "$provider" == "codex" || "$provider" == "all" ) ]];
       ]
     }
   ]'
+elif [[ "$cmd" == "usage" && "$provider" == "antigravity" ]]; then
+  printf '%s\n' '[{
+    "provider": "antigravity",
+    "source": "native",
+    "usage": {
+      "updatedAt": "'"$iso_now"'",
+      "usageRows": [
+        { "id": "gemini-weekly", "title": "Gemini weekly limit", "percentLeft": '"${CODEXBAR_MOCK_ANTIGRAVITY_WEEKLY_PERCENT:-82}"' },
+        { "id": "claude-gpt-weekly", "title": "Claude/GPT weekly limit", "percentLeft": 74 },
+        { "id": "gemini-five-hour", "title": "Gemini five-hour limit", "percentLeft": 63 }
+      ]
+    }
+  }]'
 elif [[ "$cmd" == "--version" || "$cmd" == "version" ]]; then
   echo "codexbar-plasmoid 0.0.0-mock"
 else
