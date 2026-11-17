@@ -988,6 +988,10 @@ fn bucket_cost(bucket: &TokenBucket) -> f64 {
 
 fn price_for(model: &str) -> Option<ModelPrice> {
     let price = match model {
+        // Codex 订阅计费：6.2 系列 Fast 为 2 倍，不收长上下文加价。
+        // https://help.openai.com/en/articles/20001415-chatgpt-rate-card-enterprise-token-based-pricing
+        "gpt-6.2-astra" => (8.0, 0.4, 40.0, 2.0, false),
+        "gpt-6.2-sol" => (2.0, 0.1, 10.0, 2.0, false),
         // Codex 订阅计费：Astra 不收长上下文加价，Fast 为 2.5 倍。
         // https://help.openai.com/en/articles/20001415-chatgpt-rate-card-enterprise-token-based-pricing
         "gpt-6-astra" => (10.0, 1.0, 50.0, 2.5, false),
@@ -1138,6 +1142,8 @@ mod tests {
         };
         // 历史长上下文桶按当前规则计价，再叠加各模型的 Fast 倍率。
         for (model, standard_cost, fast_cost) in [
+            ("gpt-6.2-astra", 2.04, 4.08),
+            ("gpt-6.2-sol", 0.51, 1.02),
             ("gpt-6-astra", 2.6, 6.5),
             ("gpt-6-sol", 0.52, 1.04),
             ("gpt-6.1-sol", 0.51, 1.02),
