@@ -172,7 +172,7 @@ fn process_info_from_ps_output(output: &str) -> Result<ProcessInfo> {
         let Some(kind) = antigravity_process_kind(&command) else {
             continue;
         };
-        let Some(token) = resolved_csrf_token(kind, &command) else {
+        let Some(token) = resolved_csrf_token(pid, kind, &command) else {
             saw_tokenless_ide = true;
             continue;
         };
@@ -282,14 +282,26 @@ fn is_antigravity_command_line(lower_command: &str) -> bool {
         || lower_command.contains("\\antigravity\\")
 }
 
-fn resolved_csrf_token(kind: ProcessKind, command: &str) -> Option<String> {
+fn resolved_csrf_token(pid: u32, kind: ProcessKind, command: &str) -> Option<String> {
     if let Some(token) = extract_flag("--csrf_token", command) {
         return Some(token);
     }
     match kind {
-        ProcessKind::Ide => None,
+        ProcessKind::Ide => {
+            // Antigravity 2 通过进程环境向语言服务器传递令牌。
+            let environ = fs::read(format!("/proc/{pid}/environ")).ok()?;
+            csrf_token_from_process_env(&environ).map(str::to_owned)
+        }
         ProcessKind::Cli => Some(String::new()),
     }
+}
+
+fn csrf_token_from_process_env(environ: &[u8]) -> Option<&str> {
+    environ
+        .split(|byte| *byte == 0)
+        .find_map(|entry| entry.strip_prefix(b"ANTIGRAVITY_SERVER_CSRF_TOKEN="))
+        .and_then(|token| std::str::from_utf8(token).ok())
+        .filter(|token| !token.is_empty())
 }
 
 fn extract_flag(flag: &str, command: &str) -> Option<String> {
@@ -1631,6 +1643,21 @@ fn fetch_cloud_quota_summary_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_csrf_token_from_ide_process_environment() {
+        // /proc/<pid>/environ 用 NUL 分隔条目，且无关变量可能包含非 UTF-8 字节。
+        let environ =
+            b"OTHER=\xff\0ANTIGRAVITY_SERVER_CSRF_TOKEN=local-test-token\0PATH=/usr/bin\0";
+        assert_eq!(
+            csrf_token_from_process_env(environ),
+            Some("local-test-token")
+        );
+        assert_eq!(
+            csrf_token_from_process_env(b"ANTIGRAVITY_SERVER_CSRF_TOKEN=\0"),
+            None
+        );
+    }
 
     #[test]
     fn detects_agy_process_without_csrf_token() {
