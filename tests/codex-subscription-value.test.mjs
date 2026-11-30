@@ -38,7 +38,7 @@ test("aggregates Antigravity weekly buckets without mixing Codex or unpriced day
     { dayKey: "2026-08-24", costUSD: 4 },
     { dayKey: "2026-08-25", costUSD: 30, models: [
       { name: "claude-opus-5-5-medium", costUSD: 20 },
-      { name: "gemini-4-argon-trial", costUSD: 10 },
+      { name: "gemini-4-argon", costUSD: 10 },
       { name: "gemini-3.8-flash-tiered", costUSD: null },
     ] },
   ];

@@ -7,6 +7,16 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { recordSubscriptionValue, withSubscriptionValueHistory } from "./subscription-value.mjs";
 
+// 已知的型号变体用于补价和用量汇总。
+const antigravityPricingAliases = [
+  ["google", "gemini-3.8-flash", ["gemini-3.8-flash-h", "gemini-3.8-flash-n", "gemini-3.8-flash-q"]],
+  // 本机 Orchestrator 会话分别记录 planner 和 worker，按官方角色对应的模型估价。
+  // https://antigravity.google/docs/models#orchestrator
+  ["google", "gemini-4-argon", ["gemini-4-argon-trial", "gemini-pro-orchestrator-g1-pro"]],
+  ["google", "gemini-4-hydrogen", ["gemini-flash-worker-agy"]],
+  ["anthropic", "claude-opus-5-5", ["claude-opus-5-5-medium"]],
+];
+
 const args = parseArgs(process.argv.slice(2));
 // KDE's plasmoid process inherits the user's session env from systemd --user
 // (which sources $XDG_CONFIG_HOME/environment.d/*.conf), but env vars th e
@@ -568,8 +578,12 @@ function fetchCostWithCommand(command, providerId, backend) {
       commandArgs,
       provider: providerId,
       backend,
+      ...(providerId === "antigravity" && { pricingAliases: 2 }),
     }, () => {
       try {
+        if (providerId === "antigravity") {
+          return runAntigravityCost(command, commandArgs);
+        }
         return runJSON(command, commandArgs, providerId, "");
       } catch (error) {
         return [{
@@ -584,6 +598,45 @@ function fetchCostWithCommand(command, providerId, backend) {
       provider: "cost",
       error: { message: shortError(error, command) },
     }];
+  }
+}
+
+function runAntigravityCost(command, commandArgs) {
+  const env = cliEnvForProvider("antigravity", "", "");
+  const catalogPath = path.join("CodexBar", "model-pricing", "models-dev-v1.json");
+  const cacheHome = env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache");
+  let catalog;
+  try {
+    catalog = JSON.parse(fs.readFileSync(path.join(cacheHome, catalogPath), "utf8"));
+  } catch {
+    return runJSON(command, commandArgs, "antigravity");
+  }
+  if (catalog?.version !== 1) {
+    return runJSON(command, commandArgs, "antigravity");
+  }
+
+  // 使用官方型号的价格，保留日志中的型号名称，让 CodexBar 按原始 token 类型计价。
+  let added = false;
+  for (const [vendor, model, names] of antigravityPricingAliases) {
+    const models = catalog.catalog?.providers?.[vendor]?.models;
+    if (!models?.[model]?.cost) continue;
+    for (const name of names) {
+      if (models[name]?.cost) continue;
+      models[name] = { ...models[model], id: name };
+      added = true;
+    }
+  }
+  if (!added) return runJSON(command, commandArgs, "antigravity");
+
+  // 只为这一条命令提供独立的价格目录，不写入上游共享缓存。
+  const temporaryCache = fs.mkdtempSync(path.join(os.tmpdir(), "codexbar-antigravity-pricing-"));
+  try {
+    const file = path.join(temporaryCache, catalogPath);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(catalog));
+    return runJSON(command, commandArgs, "antigravity", "", "", { ...env, XDG_CACHE_HOME: temporaryCache });
+  } finally {
+    fs.rmSync(temporaryCache, { recursive: true, force: true });
   }
 }
 
@@ -743,13 +796,14 @@ function commandExists(command) {
   });
 }
 
-function runJSON(command, commandArgs, providerId = "", apiKey = "", account = "") {
+function runJSON(command, commandArgs, providerId = "", apiKey = "", account = "",
+  env = cliEnvForProvider(providerId, apiKey, account)) {
   const invocation = resolveCommandInvocation(command);
   let stdout = "";
   try {
     stdout = execFileSync(invocation.command, [...invocation.prefix, ...commandArgs], {
       encoding: "utf8",
-      env: cliEnvForProvider(providerId, apiKey, account),
+      env,
       stdio: ["ignore", "pipe", "pipe"],
       timeout: timeoutMs,
       windowsHide: true,
@@ -1287,19 +1341,28 @@ function dailyUsagePoints(dashboard, cost) {
       if (days.size === 0 && cost.historyCoverageIsEstablished === false) {
         return [];
       }
+      const displayNames = new Map(antigravityPricingAliases.flatMap(([, model, aliases]) =>
+        aliases.map((alias) => [alias, model])));
+      displayNames.set("gemini-3.8-flash-tiered", "gemini-3.8-flash");
       return padLast30Days(new Map()).map((point) => {
         const day = days.get(point.dayKey);
+        const models = new Map();
+        for (const model of day?.modelBreakdowns ?? []) {
+          const name = displayNames.get(model.modelName) ?? model.modelName;
+          const group = models.get(name) ?? { name, totalTokens: 0, costUSD: null };
+          group.totalTokens += model.totalTokens ?? 0;
+          if (model.cost != null) {
+            group.costUSD = (group.costUSD ?? 0) + model.cost;
+          }
+          models.set(name, group);
+        }
         return {
           ...point,
           totalTokens: day?.totalTokens ?? (cost.historyCoverageIsEstablished === false ? null : 0),
           costUSD: day?.totalCost ?? null,
           partialEstimate: day?.modelBreakdowns?.some((model) => model.cost == null)
             || day?.coverage?.unpriced > 0 || cost.historyCoverageIsEstablished === false,
-          models: (day?.modelBreakdowns || []).map((model) => ({
-            name: model.modelName,
-            totalTokens: model.totalTokens,
-            costUSD: model.cost ?? null,
-          })),
+          models: [...models.values()],
         };
       });
     }
