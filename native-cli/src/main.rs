@@ -247,7 +247,7 @@ Cost (token spend / API $):
   (antigravity / devin: quota % only, no absolute token history)
 
 Authentication:
-  - Antigravity (--source native): running agy/IDE first, then Cloud Code OAuth fallback
+  - Antigravity (--source native): local agy/IDE with a cached usage fallback
   - Antigravity (--source native-auth): Cloud Code API using tokens under
     ~/.config/antigravity-usage from browser OAuth:
       codexbar-plasmoid login --provider antigravity

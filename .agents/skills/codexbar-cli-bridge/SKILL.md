@@ -37,7 +37,7 @@ For Linux-native providers (`antigravity`, `cursor`, `devin`, `opencode`, `openc
 `source=native-auth`, the helper calls the bundled Rust binary at `plasmoid/contents/code/codexbar-plasmoid`
 instead of `codexbar`. Antigravity `native-auth` uses user tokens under `~/.config/antigravity-usage` from
 `codexbar-plasmoid login --provider antigravity` (browser OAuth) or `antigravity-usage login`; plain `native`
-probes the local IDE and falls back to those tokens when idle. Login and token refresh use the desktop
+probes the local Antigravity process and displays cached usage if the query fails. Login and token refresh use the desktop
 OAuth *app* client extracted at runtime from the local `agy` binary (optional env/config override) — never
 commit those credentials.
 

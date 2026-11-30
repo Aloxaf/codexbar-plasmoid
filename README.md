@@ -291,8 +291,8 @@ The OAuth *app* client id/secret are extracted from a local Antigravity `agy` in
 Use `--manual` to paste the redirect URL if the automatic callback fails. `logout --provider antigravity` removes stored
 tokens (`--all` clears every account).
 
-With Antigravity source set to **Linux Helper** (or Linux auto), the fetcher tries the local IDE first and falls back to Native
-Auth tokens when the IDE is not running.
+With Antigravity source set to **Linux Helper** (or Linux auto), the fetcher only queries the local Antigravity process.
+If the local query fails, it shows the last cached usage or reports the local error when no cache is available.
 
 Authentication options:
 
@@ -341,5 +341,5 @@ Set `CODEXBAR_CONFIG=/path/to/config.json` to use a different native-fetcher con
 be a raw `wrk_...` id or a URL containing one. For Devin, `workspace_id` holds the organization slug, internal `org_...` ID,
 or full `app.devin.ai/org/<slug>` URL; it can also come from `DEVIN_ORGANIZATION` or `DEVIN_ORG`.
 
-Successful Antigravity native fetches are cached under the user cache directory. If Antigravity is not running later, the
-widget shows the last fetched Antigravity usage with a status note instead of replacing it with an error-only card.
+Successful Antigravity fetches by the Linux helper are cached under the user cache directory. Cached usage includes a
+status note when the local query fails.

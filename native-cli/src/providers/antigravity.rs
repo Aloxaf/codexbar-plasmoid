@@ -34,11 +34,7 @@ const NOT_RUNNING_MESSAGE: &str =
 /// Which fetch strategy the Antigravity provider should use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AntigravityMethod {
-    /// Try the local IDE language server, then fall back to Cloud Code OAuth
-    /// when the IDE is not running (mirrors `antigravity-usage` auto mode).
-    Auto,
-    /// Only probe the local IDE language server.
-    #[allow(dead_code)]
+    /// Probe the local Antigravity process and use cached quotas on failure.
     Local,
     /// Only use the Google Cloud Code API with OAuth tokens from browser
     /// login (`codexbar-plasmoid login`) or `antigravity-usage login`.
@@ -49,7 +45,7 @@ pub enum AntigravityMethod {
 pub fn method_for_source(source: &str) -> AntigravityMethod {
     match source {
         "native-auth" => AntigravityMethod::Cloud,
-        _ => AntigravityMethod::Auto,
+        _ => AntigravityMethod::Local,
     }
 }
 
@@ -60,49 +56,17 @@ pub fn fetch(http: &HttpClient, timeout: Duration, method: AntigravityMethod) ->
             Ok(payload) => payload,
             Err(error) => ProviderPayload::error("antigravity", error.to_string()),
         },
-        AntigravityMethod::Auto => match fetch_local(timeout) {
-            LocalOutcome::Fresh(payload) => payload,
-            LocalOutcome::Cached(cached) => fetch_cloud(http, timeout).unwrap_or(cached),
-            LocalOutcome::NotRunning(_) | LocalOutcome::Error(_) => {
-                match fetch_cloud(http, timeout) {
-                    Ok(payload) => payload,
-                    Err(error) => ProviderPayload::error("antigravity", error.to_string()),
-                }
-            }
-        },
-    }
-}
-
-/// Outcome of a local IDE probe, distinguishing fresh data from a cached
-/// fallback so the Auto method can decide whether to try Cloud Code.
-enum LocalOutcome {
-    Fresh(ProviderPayload),
-    Cached(ProviderPayload),
-    NotRunning(String),
-    Error(String),
-}
-
-fn fetch_local(timeout: Duration) -> LocalOutcome {
-    match fetch_inner(timeout) {
-        Ok(payload) => {
-            save_cached_payload(&payload);
-            LocalOutcome::Fresh(payload)
-        }
-        Err(error) if is_not_running_error(&error) => match cached_payload() {
-            Some(cached) => LocalOutcome::Cached(cached),
-            None => LocalOutcome::NotRunning(error.to_string()),
-        },
-        Err(error) => LocalOutcome::Error(error.to_string()),
     }
 }
 
 fn fetch_local_payload(timeout: Duration) -> ProviderPayload {
-    match fetch_local(timeout) {
-        LocalOutcome::Fresh(payload) => payload,
-        LocalOutcome::Cached(payload) => payload,
-        LocalOutcome::NotRunning(message) | LocalOutcome::Error(message) => {
-            ProviderPayload::error("antigravity", message)
+    match fetch_inner(timeout) {
+        Ok(payload) => {
+            save_cached_payload(&payload);
+            payload
         }
+        Err(error) => cached_payload()
+            .unwrap_or_else(|| ProviderPayload::error("antigravity", error.to_string())),
     }
 }
 
@@ -187,10 +151,6 @@ fn process_info_from_ps_output(output: &str) -> Result<ProcessInfo> {
     anyhow::bail!(NOT_RUNNING_MESSAGE)
 }
 
-fn is_not_running_error(error: &anyhow::Error) -> bool {
-    error.to_string().contains(NOT_RUNNING_MESSAGE)
-}
-
 fn cached_payload() -> Option<ProviderPayload> {
     let raw = fs::read_to_string(cache_path()).ok()?;
     let mut payload: ProviderPayload = serde_json::from_str(&raw).ok()?;
@@ -199,7 +159,8 @@ fn cached_payload() -> Option<ProviderPayload> {
     }
     payload.status = Some(ProviderStatusPayload {
         indicator: "minor".to_string(),
-        description: "Antigravity is not running; showing last fetched usage.".to_string(),
+        description: "Could not refresh Antigravity locally; showing last fetched usage."
+            .to_string(),
         updated_at: Some(Utc::now().to_rfc3339()),
         url: String::new(),
     });
@@ -2019,10 +1980,11 @@ mod tests {
     }
 
     #[test]
-    fn method_for_source_maps_native_auth_to_cloud() {
+    fn only_native_auth_selects_cloud() {
+        // Linux Auto 和 Linux Helper 都只查本机，显式 Native Auth 才请求云端。
         assert_eq!(method_for_source("native-auth"), AntigravityMethod::Cloud);
-        assert_eq!(method_for_source("native"), AntigravityMethod::Auto);
-        assert_eq!(method_for_source("auto"), AntigravityMethod::Auto);
+        assert_eq!(method_for_source("native"), AntigravityMethod::Local);
+        assert_eq!(method_for_source("auto"), AntigravityMethod::Local);
     }
 
     #[test]
