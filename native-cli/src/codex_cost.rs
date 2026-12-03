@@ -895,11 +895,12 @@ fn snapshot_from_days(
 
     for (date, usage) in days {
         let point = day_cost_point(date, usage);
+        let day_cost = point.total_cost.unwrap_or(0.0);
         if date == today_key {
-            session_cost = point.total_cost;
+            session_cost = day_cost;
             session_tokens = point.total_tokens as u64;
         }
-        total_cost += point.total_cost;
+        total_cost += day_cost;
         total_tokens = total_tokens.saturating_add(point.total_tokens as u64);
         if point.total_tokens > 0 {
             daily.push(point);
@@ -909,14 +910,16 @@ fn snapshot_from_days(
     CostSnapshot {
         provider: "codex".to_string(),
         source: "local".to_string(),
-        session_cost_usd: round_money(session_cost),
+        session_cost_usd: Some(round_money(session_cost)),
         session_tokens: clamp_i64(session_tokens),
-        last30_days_cost_usd: round_money(total_cost),
+        last30_days_cost_usd: Some(round_money(total_cost)),
         last30_days_tokens: clamp_i64(total_tokens),
         currency_code: "USD".to_string(),
         session_label: "Today".to_string(),
         last30_days_label: "30d".to_string(),
         updated_at,
+        history_coverage_is_established: None,
+        coverage: None,
         daily,
     }
 }
@@ -937,21 +940,23 @@ fn day_cost_point(date: &str, day: &DayUsage) -> DailyCostPoint {
         .into_iter()
         .map(|(model_name, (cost, tokens))| ModelCostPoint {
             model_name,
-            cost: round_money(cost),
+            cost: Some(round_money(cost)),
             total_tokens: clamp_i64(tokens),
         })
         .collect::<Vec<_>>();
     model_breakdowns.sort_by(|a, b| {
         b.cost
-            .partial_cmp(&a.cost)
+            .unwrap_or(-1.0)
+            .partial_cmp(&a.cost.unwrap_or(-1.0))
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| b.total_tokens.cmp(&a.total_tokens))
             .then_with(|| a.model_name.cmp(&b.model_name))
     });
     DailyCostPoint {
         date: date.to_string(),
-        total_cost: round_money(total_cost),
+        total_cost: Some(round_money(total_cost)),
         total_tokens: clamp_i64(total_tokens),
+        coverage: None,
         model_breakdowns,
     }
 }
@@ -1128,7 +1133,7 @@ mod tests {
         );
         let point = day_cost_point("2026-08-24", days.get("2026-08-24").unwrap());
         assert_eq!(point.total_tokens, 1_100);
-        assert!((point.total_cost - 0.0031).abs() < 1e-9);
+        assert!((point.total_cost.unwrap() - 0.0031).abs() < 1e-9);
     }
 
     #[test]
@@ -1208,7 +1213,7 @@ mod tests {
             let point = day_cost_point("2026-09-05", days.get("2026-09-05").unwrap());
             assert_eq!(point.total_tokens, (input + 10_000) as i64);
             assert_eq!(point.model_breakdowns[0].model_name, "gpt-6-astra");
-            assert!((point.total_cost - expected).abs() < 1e-9, "{input} {tier}");
+            assert!((point.total_cost.unwrap() - expected).abs() < 1e-9, "{input} {tier}");
         }
     }
 
@@ -1246,7 +1251,7 @@ mod tests {
             let point = day_cost_point("2026-09-05", days.get("2026-09-05").unwrap());
             assert_eq!(point.total_tokens, (input + 10_000) as i64);
             assert_eq!(point.model_breakdowns[0].model_name, "gpt-5.6-sol");
-            assert!((point.total_cost - expected).abs() < 1e-9, "{input} {tier}");
+            assert!((point.total_cost.unwrap() - expected).abs() < 1e-9, "{input} {tier}");
         }
     }
 
@@ -1277,7 +1282,7 @@ mod tests {
             );
             let point = day_cost_point(date, days.get(date).unwrap());
             assert_eq!(point.model_breakdowns[0].model_name, "codex-auto-review");
-            assert!((point.total_cost - expected).abs() < 1e-9);
+            assert!((point.total_cost.unwrap() - expected).abs() < 1e-9);
         }
     }
 

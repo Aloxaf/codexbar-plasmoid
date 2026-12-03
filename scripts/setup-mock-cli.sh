@@ -206,6 +206,22 @@ if [[ "$cmd" == "cost" && ( "$provider" == "codex" || "$provider" == "all" ) ]];
       ]
     }
   ]'
+elif [[ "$cmd" == "cost" && "$provider" == "antigravity" ]]; then
+  printf '%s\n' '[
+    {
+      "provider": "antigravity",
+      "sessionCostUSD": 0.25,
+      "sessionTokens": 180000,
+      "last30DaysCostUSD": 1,
+      "last30DaysTokens": 400000,
+      "historyCoverageIsEstablished": true,
+      "coverage": { "estimated": 5, "unpriced": 2 },
+      "daily": [
+        { "date": "'"$day0"'", "totalCost": 0.25, "totalTokens": 180000, "modelBreakdowns": [ { "modelName": "gemini-unpriced", "totalTokens": 80000 }, { "modelName": "gemini-3.8-flash-tiered", "cost": 0.25, "totalTokens": 100000 } ] },
+        { "date": "'"$day1"'", "totalCost": 0.75, "totalTokens": 220000, "modelBreakdowns": [ { "modelName": "gemini-3.8-flash-tiered", "cost": 0.75, "totalTokens": 220000 } ] }
+      ]
+    }
+  ]'
 elif [[ "$cmd" == "usage" && "$provider" == "antigravity" ]]; then
   printf '%s\n' '[{
     "provider": "antigravity",

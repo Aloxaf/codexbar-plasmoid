@@ -7,14 +7,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { recordSubscriptionValue, withSubscriptionValueHistory } from "./subscription-value.mjs";
 
-// 已知的型号变体用于补价和用量汇总。
-const antigravityPricingAliases = [
-  ["google", "gemini-3.8-flash", ["gemini-3.8-flash-h", "gemini-3.8-flash-n", "gemini-3.8-flash-q"]],
-  // 本机 Orchestrator 会话分别记录 planner 和 worker，按官方角色对应的模型估价。
+// 已知的型号变体用于图表分组展示（对应定价在 native-cli 中统一处理）。
+const antigravityDisplayAliases = [
+  ["gemini-3.8-flash", ["gemini-3.8-flash-h", "gemini-3.8-flash-n", "gemini-3.8-flash-q", "gemini-3.8-flash-tiered"]],
+  ["gemini-3.7-flash", ["gemini-3.7-flash-tiered", "gemini-3.7-flash-control", "gemini-3.7-flash-safety-le"]],
+  // 本机 Orchestrator 会话分别记录 planner 和 worker，按官方角色对应的模型分组。
   // https://antigravity.google/docs/models#orchestrator
-  ["google", "gemini-4-argon", ["gemini-4-argon-trial", "gemini-pro-orchestrator-g1-pro"]],
-  ["google", "gemini-4-hydrogen", ["gemini-flash-worker-agy"]],
-  ["anthropic", "claude-opus-5-5", ["claude-opus-5-5-medium"]],
+  ["gemini-4-argon", ["gemini-4-argon-trial", "gemini-pro-orchestrator-g1-pro"]],
+  ["gemini-4-hydrogen", ["gemini-flash-worker-agy", "gemini-4-hydrogen-tiered-high"]],
+  ["claude-opus-5-5", ["claude-opus-5-5-medium"]],
 ];
 
 const args = parseArgs(process.argv.slice(2));
@@ -151,9 +152,10 @@ const kdeProviderConfig = loadKdeProviderConfig();
 
 const nativeProviders = new Set(["antigravity", "cursor", "devin", "grok", "opencode", "opencodego"]);
 
-// Keep Claude and Antigravity local-log cost on upstream CodexBar.
-const CODEXBAR_COST_PROVIDERS = new Set(["claude", "antigravity"]);
-const NATIVE_COST_PROVIDERS = new Set(["codex", "opencode", "opencodego", "cursor", "grok"]);
+// Keep Claude local-log cost on upstream CodexBar; Antigravity uses native-cli
+// so forked /btw conversation DBs are deduplicated globally by response_id.
+const CODEXBAR_COST_PROVIDERS = new Set(["claude"]);
+const NATIVE_COST_PROVIDERS = new Set(["codex", "antigravity", "opencode", "opencodego", "cursor", "grok"]);
 
 const linuxAutoFallbacks = {
   codex: "cli",
@@ -518,9 +520,6 @@ function runCost() {
   const codexbarProviders = uniqueProviderIds(configs.filter((config) =>
     CODEXBAR_COST_PROVIDERS.has(normalizeProviderId(config.provider))
   ));
-  if (configs.some((config) => config.provider === "all") && !codexbarProviders.includes("antigravity")) {
-    codexbarProviders.push("antigravity");
-  }
   for (const id of codexbarProviders) {
     results.push(...fetchCostWithCommand(currentCliPath(), id, "codexbar"));
   }
@@ -528,6 +527,9 @@ function runCost() {
   const nativeProvidersForCost = uniqueProviderIds(configs.filter((config) =>
     NATIVE_COST_PROVIDERS.has(normalizeProviderId(config.provider))
   ));
+  if (configs.some((config) => config.provider === "all") && !nativeProvidersForCost.includes("antigravity")) {
+    nativeProvidersForCost.push("antigravity");
+  }
   for (const providerId of nativeProvidersForCost) {
     results.push(...fetchCostWithCommand(nativeCliPath, providerId, "native"));
     seenProviders.add(providerId);
@@ -569,21 +571,14 @@ function fetchCostWithCommand(command, providerId, backend) {
     "--provider",
     providerId,
   ];
-  if (providerId === "antigravity") {
-    commandArgs.push("--days", "30");
-  }
   try {
     const payload = sharedFetch("cost", {
       command,
       commandArgs,
       provider: providerId,
       backend,
-      ...(providerId === "antigravity" && { pricingAliases: 2 }),
     }, () => {
       try {
-        if (providerId === "antigravity") {
-          return runAntigravityCost(command, commandArgs);
-        }
         return runJSON(command, commandArgs, providerId, "");
       } catch (error) {
         return [{
@@ -598,45 +593,6 @@ function fetchCostWithCommand(command, providerId, backend) {
       provider: "cost",
       error: { message: shortError(error, command) },
     }];
-  }
-}
-
-function runAntigravityCost(command, commandArgs) {
-  const env = cliEnvForProvider("antigravity", "", "");
-  const catalogPath = path.join("CodexBar", "model-pricing", "models-dev-v1.json");
-  const cacheHome = env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache");
-  let catalog;
-  try {
-    catalog = JSON.parse(fs.readFileSync(path.join(cacheHome, catalogPath), "utf8"));
-  } catch {
-    return runJSON(command, commandArgs, "antigravity");
-  }
-  if (catalog?.version !== 1) {
-    return runJSON(command, commandArgs, "antigravity");
-  }
-
-  // 使用官方型号的价格，保留日志中的型号名称，让 CodexBar 按原始 token 类型计价。
-  let added = false;
-  for (const [vendor, model, names] of antigravityPricingAliases) {
-    const models = catalog.catalog?.providers?.[vendor]?.models;
-    if (!models?.[model]?.cost) continue;
-    for (const name of names) {
-      if (models[name]?.cost) continue;
-      models[name] = { ...models[model], id: name };
-      added = true;
-    }
-  }
-  if (!added) return runJSON(command, commandArgs, "antigravity");
-
-  // 只为这一条命令提供独立的价格目录，不写入上游共享缓存。
-  const temporaryCache = fs.mkdtempSync(path.join(os.tmpdir(), "codexbar-antigravity-pricing-"));
-  try {
-    const file = path.join(temporaryCache, catalogPath);
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify(catalog));
-    return runJSON(command, commandArgs, "antigravity", "", "", { ...env, XDG_CACHE_HOME: temporaryCache });
-  } finally {
-    fs.rmSync(temporaryCache, { recursive: true, force: true });
   }
 }
 
@@ -1341,9 +1297,8 @@ function dailyUsagePoints(dashboard, cost) {
       if (days.size === 0 && cost.historyCoverageIsEstablished === false) {
         return [];
       }
-      const displayNames = new Map(antigravityPricingAliases.flatMap(([, model, aliases]) =>
+      const displayNames = new Map(antigravityDisplayAliases.flatMap(([model, aliases]) =>
         aliases.map((alias) => [alias, model])));
-      displayNames.set("gemini-3.8-flash-tiered", "gemini-3.8-flash");
       return padLast30Days(new Map()).map((point) => {
         const day = days.get(point.dayKey);
         const models = new Map();

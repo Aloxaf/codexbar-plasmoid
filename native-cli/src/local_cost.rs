@@ -2,13 +2,15 @@
 //!
 //! Sources:
 //! - Codex: local rollout JSONL with immutable completed-day aggregates
+//! - Antigravity: local conversation SQLite DBs under `~/.gemini/antigravity/`
+//!   (globally deduplicated across `/btw` and forked conversation DBs)
 //! - OpenCode / OpenCode Go: SQLite under `~/.local/share/opencode/`
 //! - Cursor: dashboard usage events (`get-filtered-usage-events`) via session cookie
 //! - Grok: local session `updates.jsonl` turn_completed usage (`costUsdTicks` when
 //!   present; otherwise API-equivalent $ from per-model token rates)
 //!
-//! Antigravity and Devin only expose quota *percentages* — no absolute token/cost
-//! history is available to aggregate into this shape.
+//! Devin only exposes quota *percentages* — no absolute token/cost history is
+//! available to aggregate into this shape.
 
 use crate::cookies::resolve_cookie_header;
 use crate::http::{cookie_header, HttpClient};
@@ -26,15 +28,24 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CostCoverage {
+    pub priced: u64,
+    pub estimated: u64,
+    pub unpriced: u64,
+    pub unmetered: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CostSnapshot {
     pub provider: String,
     pub source: String,
     // Match upstream codexbar cost keys (sessionCostUSD / last30DaysCostUSD).
-    #[serde(rename = "sessionCostUSD")]
-    pub session_cost_usd: f64,
+    #[serde(rename = "sessionCostUSD", skip_serializing_if = "Option::is_none")]
+    pub session_cost_usd: Option<f64>,
     pub session_tokens: i64,
-    #[serde(rename = "last30DaysCostUSD")]
-    pub last30_days_cost_usd: f64,
+    #[serde(rename = "last30DaysCostUSD", skip_serializing_if = "Option::is_none")]
+    pub last30_days_cost_usd: Option<f64>,
     #[serde(rename = "last30DaysTokens")]
     pub last30_days_tokens: i64,
     pub currency_code: String,
@@ -42,6 +53,10 @@ pub struct CostSnapshot {
     #[serde(rename = "last30DaysLabel")]
     pub last30_days_label: String,
     pub updated_at: DateTime<Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history_coverage_is_established: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coverage: Option<CostCoverage>,
     pub daily: Vec<DailyCostPoint>,
 }
 
@@ -49,8 +64,11 @@ pub struct CostSnapshot {
 #[serde(rename_all = "camelCase")]
 pub struct DailyCostPoint {
     pub date: String,
-    pub total_cost: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_cost: Option<f64>,
     pub total_tokens: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coverage: Option<CostCoverage>,
     #[serde(rename = "modelBreakdowns")]
     pub model_breakdowns: Vec<ModelCostPoint>,
 }
@@ -59,7 +77,8 @@ pub struct DailyCostPoint {
 #[serde(rename_all = "camelCase")]
 pub struct ModelCostPoint {
     pub model_name: String,
-    pub cost: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost: Option<f64>,
     pub total_tokens: i64,
 }
 
@@ -75,7 +94,7 @@ struct CostRow {
 pub fn supports_cost(provider: &str) -> bool {
     matches!(
         provider,
-        "codex" | "opencode" | "opencodego" | "cursor" | "grok" | "all"
+        "codex" | "antigravity" | "opencode" | "opencodego" | "cursor" | "grok" | "all"
     )
 }
 
@@ -84,6 +103,9 @@ pub fn fetch_costs(provider: &str, home: &Path, http: &HttpClient) -> Result<Vec
         "all" => {
             let mut out = Vec::new();
             if let Ok(snapshot) = crate::codex_cost::fetch_codex_cost(home) {
+                out.push(snapshot);
+            }
+            if let Ok(snapshot) = crate::antigravity_cost::fetch_antigravity_cost(home) {
                 out.push(snapshot);
             }
             if let Ok(snapshot) = fetch_opencode_cost("opencode", home, CostScope::All) {
@@ -101,6 +123,7 @@ pub fn fetch_costs(provider: &str, home: &Path, http: &HttpClient) -> Result<Vec
             Ok(out)
         }
         "codex" => Ok(vec![crate::codex_cost::fetch_codex_cost(home)?]),
+        "antigravity" => Ok(vec![crate::antigravity_cost::fetch_antigravity_cost(home)?]),
         "opencode" => Ok(vec![fetch_opencode_cost("opencode", home, CostScope::All)?]),
         "opencodego" => Ok(vec![fetch_opencode_cost(
             "opencodego",
@@ -110,7 +133,7 @@ pub fn fetch_costs(provider: &str, home: &Path, http: &HttpClient) -> Result<Vec
         "cursor" => Ok(vec![fetch_cursor_cost(http)?]),
         "grok" => Ok(vec![fetch_grok_cost(home)?]),
         other => Err(anyhow!(
-            "Native cost is supported for codex, opencode, opencodego, cursor, and grok (got {other})."
+            "Native cost is supported for codex, antigravity, opencode, opencodego, cursor, and grok (got {other})."
         )),
     }
 }
@@ -738,21 +761,23 @@ fn snapshot_from_rows(
                 .into_iter()
                 .map(|(model_name, (cost, tokens))| ModelCostPoint {
                     model_name,
-                    cost: round_money(cost),
+                    cost: Some(round_money(cost)),
                     total_tokens: tokens,
                 })
                 .collect();
             model_breakdowns.sort_by(|a, b| {
                 b.cost
-                    .partial_cmp(&a.cost)
+                    .unwrap_or(-1.0)
+                    .partial_cmp(&a.cost.unwrap_or(-1.0))
                     .unwrap_or(std::cmp::Ordering::Equal)
                     .then_with(|| b.total_tokens.cmp(&a.total_tokens))
                     .then_with(|| a.model_name.cmp(&b.model_name))
             });
             DailyCostPoint {
                 date,
-                total_cost: round_money(total_cost),
+                total_cost: Some(round_money(total_cost)),
                 total_tokens,
+                coverage: None,
                 model_breakdowns,
             }
         })
@@ -761,14 +786,16 @@ fn snapshot_from_rows(
     CostSnapshot {
         provider: provider.to_string(),
         source: source.to_string(),
-        session_cost_usd: round_money(session_cost),
+        session_cost_usd: Some(round_money(session_cost)),
         session_tokens,
-        last30_days_cost_usd: round_money(last30_cost),
+        last30_days_cost_usd: Some(round_money(last30_cost)),
         last30_days_tokens: last30_tokens,
         currency_code: "USD".to_string(),
         session_label: "Today".to_string(),
         last30_days_label: "30d".to_string(),
         updated_at: now,
+        history_coverage_is_established: None,
+        coverage: None,
         daily: daily_points,
     }
 }
@@ -847,9 +874,9 @@ mod tests {
             },
         ];
         let snapshot = snapshot_from_rows("opencode", "local", &rows, now);
-        assert_eq!(snapshot.session_cost_usd, 1.25);
+        assert_eq!(snapshot.session_cost_usd, Some(1.25));
         assert_eq!(snapshot.session_tokens, 1000);
-        assert_eq!(snapshot.last30_days_cost_usd, 3.75);
+        assert_eq!(snapshot.last30_days_cost_usd, Some(3.75));
         assert_eq!(snapshot.last30_days_tokens, 3000);
         assert_eq!(snapshot.daily.len(), 2);
         assert_eq!(snapshot.daily[1].model_breakdowns[0].model_name, "model-a");

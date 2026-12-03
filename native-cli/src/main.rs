@@ -1,4 +1,5 @@
 mod antigravity_auth;
+mod antigravity_cost;
 mod antigravity_oauth_discover;
 mod codex_cost;
 mod config;
@@ -176,7 +177,7 @@ fn run_cost(args: &[String]) -> anyhow::Result<()> {
     if !local_cost::supports_cost(&provider) {
         // Match upstream codexbar's graceful empty result for unsupported ids
         // when the helper probes the native binary first.
-        // Devin / Antigravity only expose quota percentages — no token history.
+        // Devin only exposes quota percentages — no token history.
         println!("[]");
         return Ok(());
     }
@@ -240,11 +241,12 @@ Providers:
 
 Cost (token spend / API $):
   codex — $CODEX_HOME or ~/.codex/{{sessions,archived_sessions}} rollout logs
+  antigravity — ~/.gemini/{{antigravity,antigravity-cli}}/conversations/*.db (globally deduplicated across branches)
   opencode, opencodego — ~/.local/share/opencode/*.db
   cursor — dashboard usage events (session cookie)
   grok — ~/.grok/sessions/**/updates.jsonl (costUsdTicks or per-model API rates)
   all — soft-merge of the above
-  (antigravity / devin: quota % only, no absolute token history)
+  (devin: quota % only, no absolute token history)
 
 Authentication:
   - Antigravity (--source native): local agy/IDE with a cached usage fallback
