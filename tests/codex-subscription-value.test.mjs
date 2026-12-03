@@ -54,6 +54,86 @@ test("aggregates Antigravity weekly buckets without mixing Codex or unpriced day
   assert.equal(withSubscriptionValueHistory(args)[1].estimatedFullQuotaValueUSD, null);
 });
 
+// Antigravity 同一个固定 resetsAt 周期内的回弹不重复累计，跨周期重置才新开分段。
+test("antigravity merges bounces within the same resetsAt cycle and splits real resets", (t) => {
+  const stateHome = fs.mkdtempSync(path.join(os.tmpdir(), "antigravity-resets-at-"));
+  t.after(() => fs.rmSync(stateHome, { recursive: true, force: true }));
+  const now = new Date(2026, 11, 3, 18);
+  const cycle1 = "2026-12-01T06:03:57Z";
+  const cycle2 = "2026-12-08T06:03:57Z";
+  const cycle2Jitter = "2026-12-08T06:04:05Z";
+
+  const push = (percentLeft, resetsAt, day = now) => recordSubscriptionValue({
+    provider: "antigravity",
+    accountIdentity: "user@example.com",
+    weeklyRow: { id: "gemini-weekly", title: "Gemini weekly limit", percentLeft, resetsAt },
+    now: day,
+    stateHome,
+  });
+
+  // 同周期内跌后回弹（含轻微时钟抖动），保持单段净消耗。
+  push(90.91, cycle2);
+  push(88.26, cycle2);
+  push(90.0, cycle2Jitter);
+  const sameCycle = push(87.82, cycle2);
+  assert.ok(Math.abs(sameCycle.usedPercentPoints - (90.91 - 87.82)) < 1e-9);
+
+  // 首个采样踩到预扣波谷，随后同周期退回到更高起点，应修正起点且不拆段。
+  const day2 = new Date(2026, 11, 2, 9);
+  push(95.69, cycle2, day2);
+  push(96.2, cycle2, day2);
+  const settledStart = push(91.14, cycle2, day2);
+  assert.ok(Math.abs(settledStart.usedPercentPoints - (96.2 - 91.14)) < 1e-9);
+
+  // 真实周重置（经过 100% 且 resetsAt 为 null，再进入新周期并发生回弹）只保留两段。
+  const day1 = new Date(2026, 11, 1, 9);
+  push(25.38, cycle1, day1);
+  push(19.43, cycle1, day1);
+  push(20.75, cycle1, day1);
+  push(100, null, day1);
+  push(98.41, cycle2, day1);
+  push(99.83, cycle2, day1);
+  const acrossReset = push(95.93, cycle2, day1);
+  assert.ok(Math.abs(acrossReset.usedPercentPoints - ((25.38 - 20.75) + (100 - 95.93))) < 1e-9);
+
+  const historyRoot = path.join(stateHome, "codexbar-plasmoid", "antigravity-usage-history");
+  const accountDir = path.join(historyRoot, fs.readdirSync(historyRoot)[0]);
+  const day1Record = JSON.parse(fs.readFileSync(path.join(accountDir, "2026-12-01.json"), "utf8"));
+  assert.equal(day1Record.segments.length, 2);
+  assert.equal(day1Record.segments[0].resetsAt, "2026-12-01T06:03:57.000Z");
+  assert.equal(day1Record.segments[1].resetsAt, "2026-12-08T06:03:57.000Z");
+
+  // Codex 保持原有语义：即使 resetsAt 相同，任何正增长都开新段且不写 resetsAt。
+  const codexResetsAt = "2026-12-10T00:00:00Z";
+  recordSubscriptionValue({
+    provider: "codex",
+    accountIdentity: "user@example.com",
+    weeklyRow: { id: "secondary", title: "Weekly", percentLeft: 85, resetsAt: codexResetsAt },
+    now,
+    stateHome,
+  });
+  recordSubscriptionValue({
+    provider: "codex",
+    accountIdentity: "user@example.com",
+    weeklyRow: { id: "secondary", title: "Weekly", percentLeft: 85.1, resetsAt: codexResetsAt },
+    now,
+    stateHome,
+  });
+  const codexFinal = recordSubscriptionValue({
+    provider: "codex",
+    accountIdentity: "user@example.com",
+    weeklyRow: { id: "secondary", title: "Weekly", percentLeft: 80, resetsAt: codexResetsAt },
+    now,
+    stateHome,
+  });
+  assert.ok(Math.abs(codexFinal.usedPercentPoints - 5.1) < 1e-9);
+  const codexRoot = path.join(stateHome, "codexbar-plasmoid", "codex-usage-history");
+  const codexDir = path.join(codexRoot, fs.readdirSync(codexRoot)[0]);
+  const codexRecord = JSON.parse(fs.readFileSync(path.join(codexDir, "2026-12-03.json"), "utf8"));
+  assert.equal(codexRecord.segments.length, 2);
+  assert.equal("resetsAt" in codexRecord.segments[0], false);
+});
+
 // 历史曲线按日累计重置前后的消耗，缺少观测时不能拿相邻日期补值。
 test("maps recorded daily segments to estimates across all accounts without filling gaps", () => {
   const stateHome = fs.mkdtempSync(path.join(os.tmpdir(), "codex-subscription-value-"));

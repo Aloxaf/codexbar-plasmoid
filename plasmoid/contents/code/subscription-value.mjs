@@ -5,6 +5,7 @@ import path from "node:path";
 
 const RECORD_VERSION = 2;
 const LEGACY_RECORD_VERSION = 1;
+const RESETS_AT_TOLERANCE_MS = 60_000;
 
 /**
  * 记录单个账号、单个额度桶当天的周额度消耗。
@@ -34,7 +35,11 @@ export function recordSubscriptionValue({
   const filePath = path.join(historyDirectory(stateHome, provider), accountHash, `${dayKey}.json`);
   const existing = readExistingRecord(filePath, dayKey);
   const segments = existing?.segments || [];
-  appendPercentage(segments, percentLeft);
+  if (provider === "antigravity") {
+    appendAntigravityPercentage(segments, percentLeft, normalizeResetsAt(weeklyRow?.resetsAt));
+  } else {
+    appendPercentage(segments, percentLeft);
+  }
   const record = {
     version: RECORD_VERSION,
     provider,
@@ -186,10 +191,14 @@ function readExistingRecord(filePath, dayKey) {
   }
   return {
     windowId: record.window?.id,
-    segments: record.segments.map((segment) => ({
-      startPercentLeft: Number(segment.startPercentLeft),
-      endPercentLeft: Number(segment.endPercentLeft),
-    })),
+    segments: record.segments.map((segment) => {
+      const resetsAt = normalizeResetsAt(segment.resetsAt);
+      return {
+        startPercentLeft: Number(segment.startPercentLeft),
+        endPercentLeft: Number(segment.endPercentLeft),
+        ...(resetsAt ? { resetsAt } : {}),
+      };
+    }),
   };
 }
 
@@ -200,6 +209,57 @@ function appendPercentage(segments, percentLeft) {
     return;
   }
   current.endPercentLeft = percentLeft;
+}
+
+// Antigravity 同一个固定 resetsAt 周期内可能出现预扣退回/最终一致回弹，
+// 仅在 resetsAt 推进到新周期（或缺少 resetsAt 且剩余百分比回升）时开启新段。
+function appendAntigravityPercentage(segments, percentLeft, resetsAt) {
+  const current = segments[segments.length - 1];
+  if (!current) {
+    segments.push(makeSegment(percentLeft, resetsAt));
+    return;
+  }
+  if (current.resetsAt && resetsAt) {
+    if (sameResetCycle(current.resetsAt, resetsAt)) {
+      if (percentLeft > current.startPercentLeft) {
+        current.startPercentLeft = percentLeft;
+      }
+      current.endPercentLeft = percentLeft;
+      return;
+    }
+    segments.push(makeSegment(percentLeft, resetsAt));
+    return;
+  }
+  if (percentLeft > current.endPercentLeft) {
+    segments.push(makeSegment(percentLeft, resetsAt));
+    return;
+  }
+  if (!current.resetsAt && resetsAt) {
+    current.resetsAt = resetsAt;
+  }
+  current.endPercentLeft = percentLeft;
+}
+
+function makeSegment(percentLeft, resetsAt) {
+  return resetsAt
+    ? { startPercentLeft: percentLeft, endPercentLeft: percentLeft, resetsAt }
+    : { startPercentLeft: percentLeft, endPercentLeft: percentLeft };
+}
+
+function normalizeResetsAt(value) {
+  const text = clean(value);
+  if (!text) {
+    return null;
+  }
+  const ms = Date.parse(text);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+
+function sameResetCycle(first, second) {
+  if (!first || !second) {
+    return false;
+  }
+  return Math.abs(Date.parse(first) - Date.parse(second)) <= RESETS_AT_TOLERANCE_MS;
 }
 
 function atomicWriteJson(filePath, value) {
