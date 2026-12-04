@@ -15,7 +15,9 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
-const CACHE_VERSION: u32 = 5;
+const CACHE_VERSION: u32 = 7;
+// 2027-03-01 00:00 太平洋时间（08:00 UTC），GPT-6.2 Ultrafast 的按量付费优惠结束。
+const ULTRAFAST_PROMO_END: i64 = 1_803_888_000;
 const HISTORY_DAYS: i64 = 30;
 const LONG_CONTEXT_THRESHOLD: u64 = 272_000;
 
@@ -24,6 +26,8 @@ const LONG_CONTEXT_THRESHOLD: u64 = 272_000;
 enum SpeedTier {
     Standard,
     Fast,
+    UltrafastPromo,
+    Ultrafast,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Serialize, Deserialize)]
@@ -117,20 +121,32 @@ enum EventSpeed {
     Unknown,
     Standard,
     Fast,
+    Ultrafast,
 }
 
 impl EventSpeed {
-    fn cache_tier(self) -> SpeedTier {
+    fn cache_tier(self, model: &str, timestamp: DateTime<Utc>) -> SpeedTier {
         match self {
             Self::Fast => SpeedTier::Fast,
+            // 先按事件时间区分优惠，同一个本地日内也可能有两种价格。
+            Self::Ultrafast => match model {
+                "gpt-6.2-astra" | "gpt-6.2-sol" if timestamp.timestamp() < ULTRAFAST_PROMO_END => {
+                    SpeedTier::UltrafastPromo
+                }
+                "gpt-6.2-astra" | "gpt-6.2-sol" | "gpt-6-astra" | "gpt-6.1-sol" => {
+                    SpeedTier::Ultrafast
+                }
+                _ => SpeedTier::Standard,
+            },
             Self::Unknown | Self::Standard => SpeedTier::Standard,
         }
     }
 
     fn dedupe_rank(self) -> u8 {
         match self {
-            Self::Standard => 3,
-            Self::Fast => 2,
+            Self::Standard => 4,
+            Self::Fast => 3,
+            Self::Ultrafast => 2,
             Self::Unknown => 1,
         }
     }
@@ -373,6 +389,8 @@ fn discover_rollouts(
             let base = root.join(directory);
             let mut candidates = Vec::new();
             collect_jsonl(&base, &mut candidates)?;
+            // 压缩副本与原文件共存时，优先读取仍可追加的原文件。
+            candidates.sort_unstable_by_key(|path| path.extension().is_some_and(|ext| ext == "jsonl"));
             for path in candidates {
                 if !file_might_include(&path, earliest, cutoff) {
                     continue;
@@ -382,6 +400,7 @@ fn discover_rollouts(
                 };
                 // Session ids are unique within one CODEX_HOME. Prefixing the root
                 // preserves identically named sessions from explicitly separate homes.
+                let name = name.strip_suffix(".zst").unwrap_or(name);
                 selected.insert(format!("{root_index}:{name}"), path);
             }
         }
@@ -400,7 +419,9 @@ fn collect_jsonl(directory: &Path, output: &mut Vec<PathBuf>) -> Result<()> {
         if file_type.is_dir() {
             collect_jsonl(&path, output)?;
         } else if file_type.is_file()
-            && path.extension().and_then(|ext| ext.to_str()) == Some("jsonl")
+            && entry.file_name().to_str().is_some_and(|name| {
+                name.ends_with(".jsonl") || name.ends_with(".jsonl.zst")
+            })
         {
             output.push(path);
         }
@@ -428,7 +449,11 @@ fn rollout_date(path: &Path) -> Option<NaiveDate> {
 
 fn parse_session(path: &Path) -> Result<ParsedSession> {
     let file = File::open(path)?;
-    let mut reader = BufReader::new(file);
+    let mut reader: Box<dyn BufRead> = if path.extension().is_some_and(|ext| ext == "zst") {
+        Box::new(BufReader::new(zstd::Decoder::new(file)?))
+    } else {
+        Box::new(BufReader::new(file))
+    };
     let mut buffer = Vec::new();
     let mut metadata = SessionMetadata::default();
     let mut events = Vec::new();
@@ -537,6 +562,7 @@ fn parse_session(path: &Path) -> Result<ParsedSession> {
                 current_speed = match tier {
                     "default" | "standard" => EventSpeed::Standard,
                     "fast" | "priority" => EventSpeed::Fast,
+                    "ultrafast" => EventSpeed::Ultrafast,
                     _ => EventSpeed::Unknown,
                 };
             }
@@ -613,15 +639,11 @@ fn parse_session(path: &Path) -> Result<ParsedSession> {
 }
 
 fn contains_any_marker(buffer: &[u8]) -> bool {
-    [
-        b"\"session_meta\"".as_slice(),
-        b"\"turn_context\"".as_slice(),
-        b"\"thread_settings_applied\"".as_slice(),
-        b"\"token_count\"".as_slice(),
-        b"\"task_started\"".as_slice(),
-    ]
-    .iter()
-    .any(|needle| buffer.windows(needle.len()).any(|part| part == *needle))
+    // 重算压缩历史时，一次扫描跳过大段无计费信息的消息正文。
+    static MARKERS: std::sync::LazyLock<regex::bytes::Regex> = std::sync::LazyLock::new(|| {
+        regex::bytes::Regex::new(r#""(?:session_meta|turn_context|thread_settings_applied|token_count|task_started)""#).unwrap()
+    });
+    MARKERS.is_match(buffer)
 }
 
 fn string_field(object: &serde_json::Map<String, Value>, names: &[&str]) -> Option<String> {
@@ -841,12 +863,8 @@ fn aggregate_events(
         } else {
             ContextTier::Standard
         };
-        let bucket_key = (
-            event.display_model,
-            event.billing_model,
-            event.speed.cache_tier(),
-            context,
-        );
+        let speed = event.speed.cache_tier(&event.billing_model, event.timestamp);
+        let bucket_key = (event.display_model, event.billing_model, speed, context);
         aggregated
             .entry(key)
             .or_default()
@@ -976,10 +994,13 @@ fn bucket_cost(bucket: &TokenBucket) -> f64 {
     } else {
         1.0
     };
-    let speed = if bucket.speed == SpeedTier::Fast {
-        price.fast_multiplier
-    } else {
-        1.0
+    // 使用购买 credits / PAYG 的等价金额；套餐内额度另有倍率。
+    // https://learn.chatgpt.com/docs/pricing?codex-pricing-speed=fast
+    let speed = match bucket.speed {
+        SpeedTier::Standard => 1.0,
+        SpeedTier::Fast => price.fast_multiplier,
+        SpeedTier::UltrafastPromo => 3.0,
+        SpeedTier::Ultrafast => 6.0,
     };
     let uncached = bucket
         .usage
@@ -997,9 +1018,7 @@ fn price_for(model: &str) -> Option<ModelPrice> {
         // https://help.openai.com/en/articles/20001415-chatgpt-rate-card-enterprise-token-based-pricing
         "gpt-6.2-astra" => (8.0, 0.4, 40.0, 2.0, false),
         "gpt-6.2-sol" => (2.0, 0.1, 10.0, 2.0, false),
-        // Codex 订阅计费：Astra 不收长上下文加价，Fast 为 2.5 倍。
-        // https://help.openai.com/en/articles/20001415-chatgpt-rate-card-enterprise-token-based-pricing
-        "gpt-6-astra" => (10.0, 1.0, 50.0, 2.5, false),
+        "gpt-6-astra" => (10.0, 1.0, 50.0, 2.0, false),
         // 只采用基础价格和 Fast 倍率，不计 272K 长上下文加价。
         // https://developers.openai.com/api/docs/models/gpt-6-sol
         "gpt-6-sol" => (2.0, 0.2, 10.0, 2.0, false),
@@ -1013,9 +1032,9 @@ fn price_for(model: &str) -> Option<ModelPrice> {
         "gpt-6-luna" => (0.1, 0.01, 0.5, 2.0, false),
         "gpt-5" => (1.25, 0.125, 10.0, 1.0, false),
         "gpt-5.3-codex-spark" => (1.75, 0.175, 14.0, 1.0, false),
-        "gpt-5.6-sol" => (4.0, 0.4, 20.0, 2.5, false),
-        "gpt-5.6-terra" => (2.0, 0.2, 12.0, 2.5, true),
-        "gpt-5.6-luna" => (0.2, 0.02, 1.2, 2.5, true),
+        "gpt-5.6-sol" => (4.0, 0.4, 20.0, 2.0, false),
+        "gpt-5.6-terra" => (2.0, 0.2, 12.0, 2.0, true),
+        "gpt-5.6-luna" => (0.2, 0.02, 1.2, 2.0, true),
         "gpt-5.5" => (5.0, 0.5, 30.0, 2.5, true),
         "gpt-5.4" => (2.5, 0.25, 15.0, 2.0, true),
         "gpt-5.4-mini" => (0.75, 0.075, 4.5, 1.0, false),
@@ -1149,14 +1168,14 @@ mod tests {
         for (model, standard_cost, fast_cost) in [
             ("gpt-6.2-astra", 2.04, 4.08),
             ("gpt-6.2-sol", 0.51, 1.02),
-            ("gpt-6-astra", 2.6, 6.5),
+            ("gpt-6-astra", 2.6, 5.2),
             ("gpt-6-sol", 0.52, 1.04),
             ("gpt-6.1-sol", 0.51, 1.02),
             ("gpt-6.1-terra", 0.255, 0.51),
             ("gpt-6-luna", 0.026, 0.052),
-            ("gpt-5.6-sol", 1.04, 2.6),
-            ("gpt-5.6-terra", 1.02, 2.55),
-            ("gpt-5.6-luna", 0.102, 0.255),
+            ("gpt-5.6-sol", 1.04, 2.08),
+            ("gpt-5.6-terra", 1.02, 2.04),
+            ("gpt-5.6-luna", 0.102, 0.204),
             ("gpt-5.5", 2.55, 6.375),
             ("gpt-5.4", 1.275, 2.55),
         ] {
@@ -1181,12 +1200,12 @@ mod tests {
 
     #[test]
     fn astra_rollout_cost_has_no_long_context_surcharge() {
-        // 从日志到每日统计，验证跨过 272K 后仍按基础价格且 Fast 按 2.5 倍计费。
+        // 从日志到每日统计，验证跨过 272K 后仍按基础价格且 Fast 按 2 倍计费。
         for (input, tier, expected) in [
             (272_000, "default", 2.32),
-            (272_000, "priority", 5.8),
+            (272_000, "priority", 4.64),
             (300_000, "default", 2.6),
-            (300_000, "priority", 6.5),
+            (300_000, "priority", 5.2),
         ] {
             let temp = TempDir::new().unwrap();
             let usage = TokenUsage {
@@ -1219,12 +1238,12 @@ mod tests {
 
     #[test]
     fn sol_rollout_cost_has_no_long_context_surcharge() {
-        // 从日志到每日统计，验证跨过 272K 后仍按基础价格且 Fast 按 2.5 倍计费。
+        // 从日志到每日统计，验证跨过 272K 后仍按基础价格且 Fast 按 2 倍计费。
         for (input, tier, expected) in [
             (272_000, "default", 0.928),
-            (272_000, "priority", 2.32),
+            (272_000, "priority", 1.856),
             (300_000, "default", 1.04),
-            (300_000, "priority", 2.6),
+            (300_000, "priority", 2.08),
         ] {
             let temp = TempDir::new().unwrap();
             let usage = TokenUsage {
@@ -1252,6 +1271,53 @@ mod tests {
             assert_eq!(point.total_tokens, (input + 10_000) as i64);
             assert_eq!(point.model_breakdowns[0].model_name, "gpt-5.6-sol");
             assert!((point.total_cost.unwrap() - expected).abs() < 1e-9, "{input} {tier}");
+        }
+    }
+
+    #[test]
+    fn ultrafast_rollouts_use_the_rate_at_each_event() {
+        // 太平洋时间 3 月 1 日零点前后用量不同，切回标准档后不再加价。
+        let before = "2027-03-01T07:59:59Z";
+        let cutoff = "2027-03-01T08:00:00Z";
+        let after = "2027-03-01T08:00:01Z";
+        let input = |tokens| TokenUsage {
+            input_tokens: tokens,
+            total_tokens: tokens,
+            ..TokenUsage::default()
+        };
+        for (model, expected_cost) in [
+            ("gpt-6.2-astra", 128.0),
+            ("gpt-6.2-sol", 32.0),
+            ("gpt-6-astra", 190.0),
+            ("gpt-6.1-sol", 38.0),
+        ] {
+            let temp = TempDir::new().unwrap();
+            let path = write_rollout(
+                temp.path(),
+                "rollout-2027-03-01T07-59-59-ultrafast.jsonl",
+                &[
+                    serde_json::json!({"timestamp":before,"type":"turn_context","payload":{"model":model}}),
+                    serde_json::json!({"timestamp":before,"type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"service_tier":"ultrafast"}}}),
+                    token_line(before, input(1_000_000), input(1_000_000)),
+                    token_line(cutoff, input(2_000_000), input(3_000_000)),
+                    serde_json::json!({"timestamp":after,"type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"service_tier":"standard"}}}),
+                    token_line(after, input(1_000_000), input(4_000_000)),
+                ],
+            );
+            let days = aggregate_events(
+                deduplicated_events(vec![parse_session(&path).unwrap()]),
+                &[utc_now(before).date_naive(), utc_now(after).date_naive()],
+            );
+            let points: Vec<_> = days
+                .iter()
+                .map(|(day, usage)| day_cost_point(day, usage))
+                .collect();
+            assert_eq!(points.iter().map(|p| p.total_tokens).sum::<i64>(), 4_000_000);
+            assert_eq!(
+                points.iter().map(|p| p.total_cost.unwrap()).sum::<f64>(),
+                expected_cost,
+                "{model}"
+            );
         }
     }
 
@@ -1678,11 +1744,17 @@ mod tests {
                 total_tokens: tokens,
                 ..TokenUsage::default()
             };
-            write_rollout(
+            let path = write_rollout(
                 root,
                 "rollout-2026-08-24-usage.jsonl",
                 &[token_line("2026-08-24T10:00:01Z", usage, usage)],
             );
+            // 一个 profile 保留两种格式，另一个只剩压缩归档，重算时均应恰好计入一次。
+            let compressed = zstd::encode_all(File::open(&path).unwrap(), 1).unwrap();
+            fs::write(path.with_extension("jsonl.zst"), compressed).unwrap();
+            if index == 1 {
+                fs::remove_file(path).unwrap();
+            }
         }
         let cache_path = temp.path().join("cache.json");
         let now = utc_now("2026-08-25T12:00:00Z");
