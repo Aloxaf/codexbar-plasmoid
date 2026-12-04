@@ -2,6 +2,7 @@
 //!
 //! Reads `~/.gemini/antigravity/conversations/*.db` (including live `-wal` files),
 //! `~/.gemini/antigravity-cli/conversations/*.db`, and `~/.gemini/antigravity-cache/sessions/*.db`.
+//! Also reads each T3 Code instance's `antigravity-acp/conversations/*.db`.
 //!
 //! Unlike upstream `codexbar`'s per-file `(session, responseId)` deduplication, this
 //! scanner deduplicates globally by `response_id` (falling back to `request_id` or
@@ -284,11 +285,17 @@ pub fn fetch_antigravity_cost(home: &Path) -> Result<CostSnapshot> {
 
 fn antigravity_database_roots(home: &Path) -> Vec<PathBuf> {
     let gemini = home.join(".gemini");
-    vec![
+    let mut roots = vec![
         gemini.join("antigravity").join("conversations"),
         gemini.join("antigravity-cli").join("conversations"),
         gemini.join("antigravity-cache").join("sessions"),
-    ]
+    ];
+    if let Ok(instances) = fs::read_dir(home.join(".t3/userdata/providers/antigravity")) {
+        for instance in instances.flatten() {
+            roots.push(instance.path().join("antigravity-acp/conversations"));
+        }
+    }
+    roots
 }
 
 fn pricing_catalog_path(home: &Path) -> PathBuf {
@@ -312,7 +319,7 @@ fn build_snapshot(
     let existing_roots: Vec<&PathBuf> = roots.iter().filter(|root| root.is_dir()).collect();
     if existing_roots.is_empty() {
         return Err(anyhow!(
-            "No Antigravity conversation directories found under ~/.gemini/."
+            "No Antigravity conversation directories found under ~/.gemini/ or ~/.t3/."
         ));
     }
 
@@ -1147,7 +1154,7 @@ mod tests {
     #[test]
     fn splits_cross_day_conversation_and_deduplicates_btw_branches_globally() {
         let tmp = TempDir::new().unwrap();
-        let conv_dir = tmp.path().join("conversations");
+        let conv_dir = tmp.path().join(".gemini/antigravity/conversations");
         fs::create_dir_all(&conv_dir).unwrap();
         let pricing = write_test_pricing(tmp.path());
 
@@ -1196,10 +1203,15 @@ mod tests {
         // Two /btw branches created on Dec 3 copy Dec 2's history (resp-day1) into new DB files.
         for branch_idx in 1..=2 {
             let branch_name = format!("btw-branch-{branch_idx}");
+            // Each T3 instance has its own copy of the parent history plus a unique request.
+            let branch_dir = tmp.path().join(format!(
+                ".t3/userdata/providers/antigravity/{branch_idx}/antigravity-acp/conversations"
+            ));
+            fs::create_dir_all(&branch_dir).unwrap();
             let resp_new = format!("resp-day2-branch-{branch_idx}");
             let req_new = format!("req-day2-branch-{branch_idx}");
             create_conversation_db(
-                &conv_dir.join(format!("{branch_name}.db")),
+                &branch_dir.join(format!("{branch_name}.db")),
                 &[(0, day1_ts, Some("bot-1")), (1, day2_ts, Some("bot-b"))],
                 &[
                     (
@@ -1238,7 +1250,7 @@ mod tests {
         }
 
         let now = Local.with_ymd_and_hms(2026, 12, 3, 22, 0, 0).single().unwrap();
-        let snapshot = build_snapshot(&[conv_dir], &pricing, now).unwrap();
+        let snapshot = build_snapshot(&antigravity_database_roots(tmp.path()), &pricing, now).unwrap();
 
         assert_eq!(snapshot.daily.len(), 2);
         // Dec 2 must only be counted ONCE ($3.00), not 3x ($9.00)!

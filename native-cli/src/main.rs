@@ -241,7 +241,7 @@ Providers:
 
 Cost (token spend / API $):
   codex — $CODEX_HOME or ~/.codex/{{sessions,archived_sessions}} rollout logs
-  antigravity — ~/.gemini/{{antigravity,antigravity-cli}}/conversations/*.db (globally deduplicated across branches)
+  antigravity — local ~/.gemini/ history and ~/.t3/userdata/providers/antigravity/*/antigravity-acp/conversations/*.db (globally deduplicated)
   opencode, opencodego — ~/.local/share/opencode/*.db
   cursor — dashboard usage events (session cookie)
   grok — ~/.grok/sessions/**/updates.jsonl (costUsdTicks or per-model API rates)
